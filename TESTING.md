@@ -55,6 +55,8 @@
 | `linux/arm64` 的 Go 編譯階段（交叉編譯，不用 QEMU） | ✅ 執行檔 ELF `e_machine` = AArch64 |
 | CI 的前端時間測試（Asia/Tokyo、America/Los_Angeles、UTC） | ✅ 都 4/4 |
 | `DOCKERHUB.md` 大小、簡介長度 | ✅ 2751 bytes（上限 25000）、90 bytes（上限 100） |
+| GitHub Actions 實際執行（push 到 main） | ✅ 所有步驟成功，推出 `boan991707/xiaomi-nvr:latest`（amd64），映像 label 的 revision 是推送的 commit；Docker Hub 的簡介與說明頁和 `DOCKERHUB.md` 一致 |
+| `DOCKERHUB_USERNAME` 尾端多換行 | ✅ 重現過：metadata-action 產生無效 tag `/xiaomi-nvr:latest`、build-push 失敗；加上去空白步驟後不受影響 |
 
 ### 影片服務（`test/verify.sh` 25 項全部通過）
 | 項目 | 結果 |
@@ -118,7 +120,7 @@
 
 - **`tailscale serve` 實際代理與外出連線**：不改主機的 Tailscale 設定，只驗證了它會連的 `127.0.0.1` 路徑。
 
-- **GitHub Actions 實際執行、推到 Docker Hub、說明頁同步**：要等 secrets 設好並 push 後才看得到。
+- **`v*` tag 發布版本號**：還沒打過 tag，`1.1.0`／`1.1` 這類 tag 還沒實際產生過。
 - **arm64 完整映像**：NAS 沒有 QEMU（不改主機設定），最後一段 `apk add` 沒有在 arm64 跑過，CI 開了 `PLATFORMS` 才會實際建。
 - **`.env` 用 `$$` 寫法**：只測了單引號；`$$` 是 compose 文件寫明的跳脫方式，沒有實測。
 - **用正式 `compose.yaml` 實際起容器**：`container_name: xiaomi-samba` 和 IP `.220` 會和正在運作的堆疊衝突，只做了 `config` 展開比對；執行行為由相容模式測試堆疊驗證。
