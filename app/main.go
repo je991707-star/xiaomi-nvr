@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -112,7 +113,7 @@ func (s *server) health(w http.ResponseWriter, r *http.Request) {
 		n += len(c.segs)
 	}
 	s.idx.mu.RUnlock()
-	writeJSON(w, map[string]any{"ok": true, "segments": n, "lastScan": last.Unix(), "auth": s.token != "",
+	writeJSON(w, map[string]any{"ok": true, "segments": n, "lastScan": unixOrZero(last), "auth": s.token != "",
 		"exportMaxMinutes": int(s.exportMax.Minutes())})
 }
 
@@ -177,11 +178,25 @@ func (s *server) smbStatus(w http.ResponseWriter, r *http.Request) {
 		"smbd":    running("smbd"),
 		"nmbd":    running("nmbd"),
 		"share":   env("SMB_SHARE", "Xiaomi_Backup"),
+		"addrs":   ipv4Addrs(), // 狀態頁用來顯示區網該連哪個位址
+		"listen":  env("LISTEN", ":8080"),
 	}
 	if out, err := exec.CommandContext(r.Context(), "smbstatus", "--json").Output(); err == nil {
 		res["status"] = json.RawMessage(out)
 	}
 	writeJSON(w, res)
+}
+
+// 容器自己的 IPv4（macvlan 的區網 IP、bridge 的 docker IP），CIDR 格式
+func ipv4Addrs() []string {
+	out := []string{}
+	addrs, _ := net.InterfaceAddrs()
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil && !n.IP.IsLoopback() {
+			out = append(out, n.String())
+		}
+	}
+	return out
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
@@ -218,4 +233,12 @@ func parseNames(v string) map[string]string {
 		}
 	}
 	return m
+}
+
+// 還沒掃描成功過時回 0（time.Time 零值的 Unix() 是西元 1 年）
+func unixOrZero(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.Unix()
 }

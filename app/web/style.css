@@ -34,3 +34,4 @@ body.status { overflow: auto; height: auto; min-height: 100%; }
 .dim { color: #888; font-size: 12px; }
 .good { color: #6c6; }
 .warn { color: #fa4; }
+.access { margin: 0; padding-left: 20px; line-height: 1.8; } .access a { color: #7ab4ff; }

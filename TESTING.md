@@ -51,12 +51,23 @@
 | 手機尺寸（375px）版面 | ✅ |
 | manifest、圖示可以讀取 | ✅ |
 
+### 網路（macvlan + bridge，`test/compose.net.yaml`，測試 IP 192.168.50.221）
+| 項目 | 結果 |
+|---|---|
+| 容器路由表 | 192.168.50.0/24 接在 macvlan，預設路由走 bridge |
+| 區網（192.168.50.109）→ 主機 IP:port（port 綁 0.0.0.0） | ❌ 逾時（重現問題）：請求從 bridge 進、回覆從 macvlan 出 |
+| 區網 → macvlan IP:8080 | ✅ 200 |
+| 主機 → 127.0.0.1:port（`tailscale serve` 走的路徑） | ✅ 200 |
+| 改成只綁 127.0.0.1 後 | ✅ `docker port` 只有 127.0.0.1；macvlan IP 與本機仍正常 |
+| 狀態頁「連線方式」 | ✅ 列出 `http://192.168.50.221:8080`，並說明 Tailscale 與不能用主機 IP:8090 的原因 |
+
 ## 沒測到的項目
+
+- **`tailscale serve` 實際代理與外出連線**：不改主機的 Tailscale 設定，只驗證了它會連的 `127.0.0.1` 路徑。
 
 - **macvlan `.220` 與真攝影機寫入**：要先停舊容器，留給搬家時確認（README 第 2 節）。nmbd 廣播也一樣。
 - **VLC／ffplay 手動播放**：NAS 和這台電腦上都沒有。ffmpeg 9.1 讀 HLS 時，輸入端的 `-ss` 不會真的跳過去，所以快轉準確度改用逐格比對和瀏覽器實測來驗證。
 - **全螢幕**：內建瀏覽器擋掉了，按下去沒有反應也沒有錯誤，需要在一般的 Chrome／Edge 確認。
 - **手機實機**：iPhone（hls.js + ManagedMediaSource）、Android、加到主畫面都還沒測。
 - **Firefox**：預期不支援 HEVC，頁面會提示改用其他瀏覽器。
-- **Tailscale 外出連線、`tailscale serve` HTTPS**：沒有動主機的 Tailscale 設定。
 - **8x 長時間播放的順暢度**、多人同時觀看的負載。

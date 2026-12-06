@@ -15,6 +15,7 @@
 | `app/` | 影片服務（Go，只用標準函式庫），`app/web/` 是用 embed 包進執行檔的網頁 |
 | `app/web/vendor/` | hls.js 1.7.4（`hls.min.js` 與授權檔），放在專案裡，不從 CDN 載入 |
 | `test/compose.test.yaml` | 開發測試用堆疊 |
+| `test/compose.net.yaml` | 網路驗證用堆疊（macvlan + bridge，驗證非對稱路由） |
 | `test/gen-fake.sh` | 產生仿小米的假錄影 |
 | `test/verify.sh` | 影片服務驗證（假錄影） |
 | `test/verify-real.sh` | 用真實錄影做唯讀驗證 |
@@ -100,8 +101,9 @@
 - 只有 `GET /`（靜態網頁）和 `GET /api/health` 不需要驗證，其他都要 `Authorization: Bearer <TOKEN>` 或 `?t=<TOKEN>`，用 constant-time 比對。`TOKEN` 留空就全部開放，log 會出現警告。
 - `GET /api/cameras`：每台的 `id`、`name`（來自 `CAMERA_NAMES`）、`segments`、`bytes`、`lastWrite`、`firstDay`、`lastDay`。
 - `GET /api/cameras/{id}/days`、`GET /api/cameras/{id}/day/{date}`：日期 `YYYY-MM-DD`；當天的資料是 `{date, duration, segments:[{start, dur, off}]}`。
+- `/api/health` 的 `lastScan` 在還沒掃描成功過時是 `0`（不是 `time.Time` 零值的西元 1 年）。
 - `POST /api/rescan`：同步掃描完才回應，內容和 health 相同。
-- `GET /api/smb/status`：用 `pgrep` 看 smbd/nmbd 有沒有在跑，`smbstatus --json` 的結果原樣放在 `status` 欄位。
+- `GET /api/smb/status`：用 `pgrep` 看 smbd/nmbd 有沒有在跑，`smbstatus --json` 的結果原樣放在 `status` 欄位；`addrs` 是容器自己的 IPv4（CIDR，`net.InterfaceAddrs`），`listen` 是監聽位址，給狀態頁的「連線方式」用。
 
 ### `web/`：網頁
 
@@ -133,16 +135,18 @@
 - 索引：總片段數、上次掃描時間；「重新掃描」按鈕呼叫 `POST /api/rescan`，等掃描完才更新。
 - Samba：`SMB_ENABLED=false` 時顯示已停用；否則顯示分享名稱、smbd／nmbd 是否執行中，以及 `smbstatus --json` 的 `sessions` 列表（來源 IP、帳號、協定、連線時間）。攝影機只在上傳時連線，所以常常是空的。
 - 從 API 來的文字都先跳脫 HTML 才放進表格。
+- 連線方式：`addrs` 裡不在 172.16.0.0/12（docker bridge）的 IP 視為 macvlan 區網 IP，列成 `http://<IP>:<port>`；沒有的話顯示警告。另外固定說明 Tailscale 用 `tailscale serve --bg http://127.0.0.1:8090`，以及為什麼不能用主機 IP:8090。
 
 #### PWA
 - `manifest.json`：`display: standalone`、深色主題、192／512 圖示（`any maskable`，圖案在安全範圍內）。iOS 用 `apple-touch-icon`（180）與 `apple-mobile-web-app-capable`。
 - 圖示（黑底、白環、紅點）是用映像裡的 ffmpeg `geq` 濾鏡畫的，沒有外部素材。
-- 沒有 service worker：影片一定要連 NAS，離線快取沒有意義。Chrome 只有在 HTTPS（或 localhost）下才會當成 App 安裝，用 `http://<NAS>:8090` 加到主畫面只會是捷徑；iOS Safari 的「加入主畫面」在 http 下也能全螢幕開啟。要在 Android 裝成真正的 App，可以用 Tailscale 的 HTTPS（`tailscale serve`）。
+- 沒有 service worker：影片一定要連 NAS，離線快取沒有意義。Chrome 只有在 HTTPS（或 localhost）下才會當成 App 安裝，用區網的 `http://192.168.50.220:8080` 加到主畫面只會是捷徑；iOS Safari 的「加入主畫面」在 http 下也能全螢幕開啟。要在 Android 裝成真正的 App，可以用 Tailscale 的 HTTPS（`tailscale serve`）。
 
 ## compose.yaml
 
-- `lan_macvlan`（母網卡 `enp3s0`，`192.168.50.220`）：只給 SMB 139/445 用。Debian 主機本身的 smbd 佔用了主機的 139/445，所以 SMB 不能走 bridge 發布。
-- `default`（bridge）：發布 `8090:8080`，讓主機上的 Tailscale 也連得到網頁。
+- `lan_macvlan`（母網卡 `enp3s0`，`192.168.50.220`）：SMB 139/445，以及區網看網頁（`http://192.168.50.220:8080`）。Debian 主機本身的 smbd 佔用了主機的 139/445，所以 SMB 不能走 bridge 發布。
+- `default`（bridge）：只發布 `127.0.0.1:8090:8080`，給主機上的 `tailscale serve --bg http://127.0.0.1:8090` 代理（同時提供 HTTPS）。
+- 不發布到主機的 `0.0.0.0:8090`：區網裝置連主機 8090 時，DNAT 保留來源 IP，容器的路由表裡 192.168.50.0/24 直接接在 macvlan 網卡上，回覆從 macvlan 送出而不是走回 bridge，形成非對稱路由，連線失敗。主機本機（127.0.0.1）與 tailscale 代理進來的來源是 bridge 閘道，回覆會走回 bridge，沒有這個問題。
 - 錄影 `/home/data/xiaomi_backup` → `/recordings`；索引快取 `./data` → `/data`。
 - `SMB_PASS` 用 `${SMB_PASS:?}` 強制必須在 `.env` 設定。
 - 正式部署：在 NAS 上把 GitHub repo `git clone` 到 `/opt/stacks/xiaomi-nvr/`，由 Dockge 管理；`.env`、`data/` 在 `.gitignore` 裡，`git pull` 不會動到。`build: .` 是本機建置，Dockge 的「更新」只會 pull，不會重建，改程式後要 `docker compose up -d --build`。回復舊容器前要用 `docker compose down`，因為 Dockge 的「停止」不會刪 macvlan 網路，會和舊容器的網段衝突。
@@ -155,3 +159,9 @@
 - smbclient 預設的最低協定是 SMB2，測 SMB1 時客戶端要加 `--option='client min protocol=NT1'`。
 - `gen-fake.sh`：攝影機 `788b2a0c1234`，2026-11-30 23:58~23:59（跨午夜）、2026-12-01 14:00~14:02，空 8 分鐘，再 14:10~14:12，秒數故意有 1 秒誤差。檔案都是 HEVC 無 B 幀、每 4 秒一個關鍵幀、影片 60.13 秒、A-law 音軌 62.28 秒，用 `-f mov -brand mp42` 輸出。每個檔色相不同，每一格畫面都不一樣。
 - `verify.sh`：比對「播放清單位置 → 畫面」是否和「原始檔對應秒數 → 畫面」是同一格（也確認相鄰那一格不同，比對抓得到 1 格的誤差），另外檢查整天時間戳連續、解碼無錯誤、跨午夜、匯出、驗證與參數檢查。ffmpeg 9.1 的 HLS demuxer 在輸入端 `-ss` 不會真的跳過去（連 ffmpeg 自己產生的標準 HLS 也一樣），所以播放清單這邊用輸出端 `-ss`，依時間戳選格。
+
+### 網路驗證堆疊（`test/compose.net.yaml`）
+
+- 和正式部署一樣接 macvlan + bridge。macvlan 用 `external` 加入現有的網路（預設 `xiaomi-samba_lan_macvlan`，可用 `NETTEST_MACVLAN` 改），IP 由 `NETTEST_IP` 指定（必填），所以不會動到那個堆疊本身；`up`／`down` 都要帶 `NETTEST_IP`。
+- `NETTEST_BIND=0.0.0.0` 時 port 發布到主機所有介面，用來重現區網連「主機 IP:port」失敗；預設 `127.0.0.1` 是正式設定。SMB 關閉。
+- 實測結果：容器路由表是 `default via 172.x（bridge）`、`192.168.50.0/24 dev eth0（macvlan）`。區網連主機 IP:port 逾時，網卡計數顯示請求從 bridge 進（eth1 收 +3）、回覆從 macvlan 出（eth0 送 +4、eth1 送 0）；直接連 macvlan IP:8080 和主機 127.0.0.1 都是 200。

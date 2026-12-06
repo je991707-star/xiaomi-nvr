@@ -9,8 +9,10 @@
 | 用途 | 位址 |
 |---|---|
 | 攝影機寫入 | `\\192.168.50.220\Xiaomi_Backup`（macvlan） |
-| 家中網頁 | `http://<NAS 主機 IP>:8090` |
-| 外出網頁（Tailscale） | `http://<主機的 Tailscale 名稱或 100.x.y.z>:8090` |
+| 家中網頁（區網） | `http://192.168.50.220:8080`（macvlan，和攝影機同一個 IP） |
+| 外出網頁（Tailscale） | `https://<主機名稱>.<tailnet>.ts.net/`（主機的 `tailscale serve` 代理到 `127.0.0.1:8090`） |
+
+> **不要用「NAS 主機 IP:8090」**：8090 只綁在主機本機（`127.0.0.1`），給 `tailscale serve` 用。原因見第 4 節。
 
 ---
 
@@ -72,7 +74,7 @@ cd /opt/stacks/xiaomi-nvr && sudo docker compose build
      ls -lt /home/data/xiaomi_backup/xiaomi_camera_videos/*/ | head
      ```
      攝影機是每隔幾分鐘批次上傳，等 5～10 分鐘再看比較準。
-   - 打開 `http://<NAS 主機 IP>:8090/status.html`，「最後寫入」是綠色的幾分鐘前。攝影機上傳時，下方會看到它的 SMB1（NT1）連線。
+   - 打開 `http://192.168.50.220:8080/status.html`，「最後寫入」是綠色的幾分鐘前。攝影機上傳時，下方會看到它的 SMB1（NT1）連線。
    - 回放頁能播放。
 4. **有問題就回復**：
    ```bash
@@ -84,7 +86,7 @@ cd /opt/stacks/xiaomi-nvr && sudo docker compose build
    - 錄影檔兩邊共用，回復不會掉資料。
 5. 跑幾天都沒問題，再刪掉 `/path/to/xiaomi-samba/`。
 
-> macvlan 的限制：**NAS 主機本身連不到 `192.168.50.220`**。要從 Linux 測 SMB，得在區網的另一台機器上執行：
+> macvlan 的限制：**NAS 主機本身連不到 `192.168.50.220`**（網頁在主機上請用 `http://127.0.0.1:8090`）。要從 Linux 測 SMB，得在區網的另一台機器上執行：
 > ```bash
 > smbclient //192.168.50.220/Xiaomi_Backup -U xiaomi_cam --option='client min protocol=NT1' -c ls
 > ```
@@ -102,19 +104,30 @@ cd /opt/stacks/xiaomi-nvr && sudo git pull && sudo docker compose up -d --build
 
 ---
 
-## 4. Tailscale（外出觀看）
+## 4. 網路與 Tailscale（外出觀看）
 
-- Tailscale 裝在 Debian 主機上就好。網頁經由 bridge 發布在主機的 8090，所以用 `http://<主機 Tailscale 名稱>:8090` 就連得到，不需要 subnet router。
-- SMB 只在區網的 `.220` 上，不會經過 Tailscale。也不應該經過，SMB1 有已知漏洞。
-- 從外面連的話，**一定要設 `TOKEN`**。
+容器接兩個網路：
 
-**想在 Android 裝成真正的 App（PWA）**：Chrome 只有在 HTTPS 下才會把網頁安裝成 App，用 http 加到主畫面只會是一個開瀏覽器的捷徑。可以用 Tailscale 提供 HTTPS（要先在 Tailscale 管理後台開啟 HTTPS 憑證）：
+| 網路 | 用途 |
+|---|---|
+| `lan_macvlan`（`192.168.50.220`） | SMB 給攝影機，以及**區網看網頁**：`http://192.168.50.220:8080` |
+| `default`（bridge） | 只發布 `127.0.0.1:8090:8080`，給主機上的 `tailscale serve` 代理 |
+
+**為什麼區網不能連「主機 IP:8090」**：區網裝置（192.168.50.x）連主機的 8090 時，Docker 轉進 bridge 會保留來源 IP。容器回覆時發現目的地在 192.168.50.0/24，而 macvlan 網卡就在這個網段，於是回覆直接從 macvlan 送出，不走回 bridge。這就是非對稱路由，裝置收到的回覆來源不對，連線會失敗。直接連 macvlan 的 `.220:8080`，進出都走同一張網卡，就沒有這個問題。
+
+**外出（Tailscale）**：Tailscale 裝在 Debian 主機上就好，不需要 subnet router。在主機執行一次：
 
 ```bash
-sudo tailscale serve --bg 8090
+sudo tailscale serve --bg http://127.0.0.1:8090
 ```
 
-之後用 `https://<主機名稱>.<tailnet>.ts.net/` 開啟，再「安裝應用程式」。iPhone 的 Safari 在 http 下「加入主畫面」就能全螢幕開啟。
+之後用 `https://<主機名稱>.<tailnet>.ts.net/` 開啟（要先在 Tailscale 管理後台開啟 HTTPS 憑證）。由主機上的 tailscale 代理連到 `127.0.0.1:8090`，容器的回覆會走回 bridge，路徑是對稱的。`tailscale serve` 的設定會保留，主機重開後仍有效；要取消用 `sudo tailscale serve reset`。
+
+- SMB 只在區網的 `.220` 上，不會經過 Tailscale。也不應該經過，SMB1 有已知漏洞。
+- 從外面連的話，**一定要設 `TOKEN`**。
+- 區網的 `.220:8080` 不受 `SMB_HOSTS_ALLOW` 限制（那只管 SMB），區網裡任何裝置都連得到，只靠 `TOKEN` 擋。
+
+**想在 Android 裝成真正的 App（PWA）**：Chrome 只有在 HTTPS 下才會把網頁安裝成 App。區網的 `http://192.168.50.220:8080` 加到主畫面只會是一個開瀏覽器的捷徑，要用上面 Tailscale 的 `https://…ts.net/` 開啟，再「安裝應用程式」。iPhone 的 Safari 在 http 下「加入主畫面」就能全螢幕開啟。
 
 ---
 
@@ -136,7 +149,7 @@ sudo tailscale serve --bg 8090
 | F | 全螢幕 |
 
 ### 狀態頁
-每台攝影機的最後寫入時間（超過 30 分鐘沒寫入會顯示 ⚠）、佔用空間、錄影日期範圍、索引掃描時間、Samba 是否執行中與目前連線的裝置，還有「重新掃描」按鈕。
+每台攝影機的最後寫入時間（超過 30 分鐘沒寫入會顯示 ⚠）、佔用空間、錄影日期範圍、索引掃描時間、Samba 是否執行中與目前連線的裝置、「連線方式」（區網該連的 macvlan 位址與 Tailscale 用法），還有「重新掃描」按鈕。
 
 ---
 
@@ -161,6 +174,7 @@ sudo tailscale serve --bg 8090
 
 ## 7. 常見問題
 
+- **區網用「主機 IP:8090」連不上**：這是設計上的，請改連 `http://192.168.50.220:8080`（見第 4 節）。
 - **剛啟動時網頁看不到錄影**：第一次要掃描兩萬多個檔，大約 4 分鐘，掃完會自動出現。之後重啟只要零點幾秒（快取在 `./data/index.json`）。
 - **Firefox 不能播**：錄影是 H.265（HEVC），Firefox 不支援。請用 Chrome、Edge 或 Safari（iOS 17.1 以上）。
 - **網頁顯示的時間和畫面上攝影機壓的時間差幾秒**：攝影機檔名裡的開始時間本身就有 ±1～5 秒的誤差，影片播放本身是連續的，不受影響。

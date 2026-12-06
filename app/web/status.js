@@ -50,7 +50,21 @@ async function refresh() {
       <td>${fmtTime(Date.parse(s.creation_time) / 1000)}</td>
     </tr>`).join('') || '<tr><td colspan="4" class="dim">目前沒有連線（攝影機只在上傳時才會連線）</td></tr>';
 
+  showAccess(smb);
   $('updated').textContent = `更新於 ${hms(now)}，每 30 秒自動更新`;
+}
+
+// docker bridge 的 IP 在 172.16.0.0/12，其餘視為 macvlan 的區網 IP
+const isBridge = ip => { const [a, b] = ip.split('.').map(Number); return a === 172 && b >= 16 && b <= 31; };
+function showAccess(smb) {
+  const port = (smb?.listen || ':8080').split(':').pop();
+  const lan = (smb?.addrs || []).map(c => c.split('/')[0]).filter(ip => !isBridge(ip));
+  $('access').innerHTML = [
+    ...lan.map(ip => `<li>區網：<a href="http://${ip}:${port}/">http://${ip}:${port}</a>（容器的 macvlan IP）</li>`),
+    ...(lan.length ? [] : ['<li class="warn">這個容器沒有區網（macvlan）IP，區網裝置沒辦法直接連進來。</li>']),
+    '<li>外出（Tailscale）：主機執行 <code>tailscale serve --bg http://127.0.0.1:8090</code> 後，用 <code>https://&lt;主機名稱&gt;.&lt;tailnet&gt;.ts.net/</code> 開啟。這條路徑也是 HTTPS，Android 可以裝成 App。</li>',
+    '<li class="dim">不要用「主機 IP:8090」：這個 port 只綁主機本機。區網裝置經主機轉進來時，容器的回覆會直接從 macvlan 送出（非對稱路由），連線會失敗。</li>',
+  ].join('');
 }
 
 $('rescan').onclick = async () => {

@@ -1,0 +1,27 @@
+# 網路驗證用：和正式部署一樣接 macvlan + bridge，確認「主機 IP:port」從區網會因非對稱路由失敗、
+# macvlan IP:8080 與主機 127.0.0.1 正常。加入現有的 macvlan 網路（external），不會改到那個堆疊。
+# 用法（在 test/ 底下）：
+#   NETTEST_IP=<沒人用的區網 IP> NETTEST_BIND=0.0.0.0 docker compose -f compose.net.yaml -p xiaomi-nvr-nettest up -d --build
+#   測完：NETTEST_IP=<同一個 IP> docker compose -f compose.net.yaml -p xiaomi-nvr-nettest down（down 也要帶 NETTEST_IP）
+services:
+  xiaomi-nvr-nettest:
+    build: ..
+    container_name: xiaomi-nvr-nettest
+    networks:
+      lan:
+        ipv4_address: ${NETTEST_IP:?請設定 NETTEST_IP（一個沒人用的區網 IP）}
+      default: {}
+    ports:
+      # 正式設定是 127.0.0.1；設 NETTEST_BIND=0.0.0.0 用來重現區網連主機 port 失敗
+      - "${NETTEST_BIND:-127.0.0.1}:${NETTEST_PORT:-8093}:8080"
+    environment:
+      TZ: ${TZ:-Asia/Taipei}
+      SMB_ENABLED: "false"
+    volumes:
+      - ./work/recordings:/recordings:ro
+      - ./work/nettest-data:/data
+
+networks:
+  lan:
+    external: true
+    name: ${NETTEST_MACVLAN:-xiaomi-samba_lan_macvlan}
