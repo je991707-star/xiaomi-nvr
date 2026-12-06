@@ -9,6 +9,8 @@
 | `README.md` | 使用說明：建立 Dockge 堆疊、從舊容器搬家與回復、更新、Tailscale、使用方式 |
 | `TESTING.md` | 測試紀錄（測了什麼、結果、哪些沒測到） |
 | `Dockerfile` | 映像建置 |
+| `.github/workflows/docker.yml` | GitHub Actions：建置映像並推到 Docker Hub、同步說明頁 |
+| `DOCKERHUB.md` | Docker Hub 說明頁（精簡版 README） |
 | `compose.yaml` | 正式部署：取代 Dockge 的 xiaomi-samba 堆疊，用 Docker Hub 映像與 dperson 參數，SMB 走 macvlan、網頁走 bridge |
 | `compose.build.yaml` | 疊在 `compose.yaml` 上改成本機建置 |
 | `.env.example` | `.env` 範本：compose 用到的所有變數與說明，`.env` 不進 git |
@@ -34,6 +36,8 @@
 ## Dockerfile
 
 - 兩階段建置：`golang:1.27-alpine` 先執行 `go vet`、`go test`（測試沒過就建置失敗），再編出靜態執行檔 `/usr/local/bin/nvr`。
+- 編譯階段用 `--platform=$BUILDPLATFORM`，以 `TARGETOS`／`TARGETARCH` 交叉編譯：多平台建置時 Go 不用在 QEMU 模擬下跑，只有最後的 `apk add` 需要模擬。
+- 不需要 `.env`：`.env` 只給 compose 用，`COPY` 也只複製 `app/`、`rootfs/`。
 - `HEALTHCHECK` 打 `/api/health`。
 - 基底 `alpine:3.25`，`apk` 安裝 `samba samba-client s6-overlay ffmpeg tzdata`。s6-overlay 用 Alpine 套件，不從 GitHub 下載。`samba-client` 提供容器內的 `smbclient`，用來除錯。
 - `COPY rootfs/ /` 之後 `chmod +x` 服務腳本：從 Windows 複製過來的檔案沒有執行權限。`.gitattributes` 強制 LF，避免 CRLF 讓 shell 腳本壞掉。
@@ -59,6 +63,15 @@
 - `[global]` 照 dperson 的預設：`workgroup = MYGROUP`、`netbios name` = 主機名稱（前 15 字元，compose 的 `hostname:`）、`map to guest = bad user`、關印表機、`create/force create mode 0664`、`directory/force directory mode 0775`、`force user`／`force group`（先寫成 `@FORCE_USER@`／`@FORCE_GROUP@`，由 `init-smb` 換成 PUID/PGID 對應的帳號名稱），所以不管哪個帳號登入，檔案擁有者都固定是 PUID:PGID。
 - 錄影資料夾：`RECORDINGS_DIR` 有設就用它，否則用第一個 `-s` 的路徑（影片在其下的 `xiaomi_camera_videos/`）。
 - 啟動時印出生效的設定摘要，密碼一律遮成 `***`：相容模式印使用者、分享、協定、nmbd、回收站、`-g` 設定；環境變數模式印 SMB 帳號、分享、允許來源（或 SMB 停用）。兩種模式最後都由 `common()` 印錄影資料夾、擁有者、時區、網頁密碼有沒有設、攝影機名稱、掃描間隔、匯出上限、片段並發，用來確認 `.env` 有沒有讀到。
+
+## `.github/workflows/docker.yml`
+
+- 觸發：push 到 `main` → 推 `latest`；push `v*` tag → 推版本號（`v1.1.0` → `1.1.0`、`1.1`）與 `latest`（metadata-action 的 `latest=auto`）；pull request 只建置不推送、不登入；也可以手動執行。
+- 映像名稱 `${{ secrets.DOCKERHUB_USERNAME }}/xiaomi-nvr`，不寫死帳號；pull request 拿不到 secrets 時用 `local/xiaomi-nvr` 當名稱（只建置）。
+- 步驟：checkout → 前端時間測試（`test/web-time.test.js`，系統時區 Asia/Tokyo、America/Los_Angeles、UTC 各一次）→ buildx → 登入 → metadata → build-push（`cache-from/to: type=gha`，`mode=max`）→ 同步 Docker Hub 說明頁。Go 的單元測試在 Dockerfile 裡跑，失敗整個 job 就失敗、不會推送。
+- 平台：`env.PLATFORMS` = repo 變數 `PLATFORMS`，沒設就是 `linux/amd64`。設成 `linux/amd64,linux/arm64` 時才執行 setup-qemu。
+- 說明頁：`peter-evans/dockerhub-description` 只在 push 到 `main` 時把 `DOCKERHUB.md` 與一行簡介同步上去。這個 action 要求 token 有 Read, Write, Delete 權限；只有 Read & Write 時會失敗，所以設 `continue-on-error`，不影響映像推送。
+- `concurrency` 同一個 ref 只留最新一次執行；`permissions: contents: read`。
 
 ## s6-overlay 服務（`rootfs/etc/s6-overlay/`）
 

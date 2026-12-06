@@ -47,6 +47,15 @@
 | 換映像時 dperson 的匿名 volume（`/etc`、`/var/lib/samba` 等） | ✅ 用拋棄式專案先跑 dperson/samba、再換成這個映像 `up -d`：新容器沒有任何掛載，正常啟動 |
 | 環境變數模式 `verify.sh` | ✅ 25/25 |
 
+### 建置與 CI
+| 項目 | 結果 |
+|---|---|
+| actionlint 檢查 `.github/workflows/docker.yml` | ✅ 沒有問題 |
+| 沒有 `.env` 用 buildx 建 `linux/amd64` | ✅ `go test` 通過，執行檔是 x86-64 ELF |
+| `linux/arm64` 的 Go 編譯階段（交叉編譯，不用 QEMU） | ✅ 執行檔 ELF `e_machine` = AArch64 |
+| CI 的前端時間測試（Asia/Tokyo、America/Los_Angeles、UTC） | ✅ 都 4/4 |
+| `DOCKERHUB.md` 大小、簡介長度 | ✅ 2751 bytes（上限 25000）、90 bytes（上限 100） |
+
 ### 影片服務（`test/verify.sh` 25 項全部通過）
 | 項目 | 結果 |
 |---|---|
@@ -109,6 +118,8 @@
 
 - **`tailscale serve` 實際代理與外出連線**：不改主機的 Tailscale 設定，只驗證了它會連的 `127.0.0.1` 路徑。
 
+- **GitHub Actions 實際執行、推到 Docker Hub、說明頁同步**：要等 secrets 設好並 push 後才看得到。
+- **arm64 完整映像**：NAS 沒有 QEMU（不改主機設定），最後一段 `apk add` 沒有在 arm64 跑過，CI 開了 `PLATFORMS` 才會實際建。
 - **`.env` 用 `$$` 寫法**：只測了單引號；`$$` 是 compose 文件寫明的跳脫方式，沒有實測。
 - **用正式 `compose.yaml` 實際起容器**：`container_name: xiaomi-samba` 和 IP `.220` 會和正在運作的堆疊衝突，只做了 `config` 展開比對；執行行為由相容模式測試堆疊驗證。
 - **相容模式接 macvlan 與真攝影機**：只在 bridge 上用 smbclient 模擬，Dockge 換掉 xiaomi-samba yaml 後要確認攝影機寫得進去、回收站與舊的 `.deleted/` 共存。

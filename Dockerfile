@@ -1,8 +1,10 @@
-FROM golang:1.27-alpine AS build
+# 編譯階段固定跑在建置機的平台，交叉編譯到目標平台：多平台建置時不用模擬執行 Go
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS build
+ARG TARGETOS TARGETARCH
 WORKDIR /src
 COPY app/ .
 # 每次建置都跑單元測試，測試沒過就不會產生映像
-RUN go vet ./... && go test ./... && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /nvr .
+RUN go vet ./... && go test ./... &&     CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /nvr .
 
 FROM alpine:3.25
 

@@ -171,6 +171,30 @@ docker compose -f compose.yaml -f compose.build.yaml up -d --build
 - 用 Docker Hub 的映像：Dockge 的「更新」按鈕就會拉最新的 `latest` 並重建容器。要固定版本就把 `.env` 的 `IMAGE` 改成例如 `boan991707/xiaomi-nvr:1.1`。
 - 自己建置的：`git pull && docker compose -f compose.yaml -f compose.build.yaml up -d --build`。
 
+### 發布映像（GitHub Actions → Docker Hub）
+
+`.github/workflows/docker.yml` 會自動建置並推送：
+
+| 動作 | Docker Hub 的 tag |
+|---|---|
+| push 到 `main` | `latest` |
+| push tag `v1.1.0` | `1.1.0`、`1.1`、`latest` |
+| pull request | 只建置（含單元測試），不推送 |
+
+第一次設定：
+
+1. Docker Hub → Account settings → Personal access tokens，建一個 token。權限選 **Read, Write, Delete**：只給 Read & Write 也能推映像，但同步說明頁那一步會失敗（不影響映像）。
+2. GitHub repo → Settings → Secrets and variables → Actions → Secrets，新增 `DOCKERHUB_USERNAME`（`boan991707`）與 `DOCKERHUB_TOKEN`。
+3. 要同時建 arm64：同一頁的 Variables 新增 `PLATFORMS=linux/amd64,linux/arm64`。
+
+發新版本：
+
+```bash
+git tag v1.1.0 && git push origin v1.1.0
+```
+
+建置時會跑 Go 單元測試和前端時間測試，任何一個沒過就不會推送。CI 不需要 `.env`。
+
 ---
 
 ## 4. 網路與 Tailscale（外出觀看）
