@@ -1,0 +1,3 @@
+#!/bin/sh
+[ "${SMB_ENABLED:-true}" = "true" ] || exec sleep infinity
+exec smbd --foreground --no-process-group --debug-stdout

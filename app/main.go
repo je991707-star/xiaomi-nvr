@@ -1,0 +1,221 @@
+package main
+
+import (
+	"crypto/subtle"
+	"embed"
+	"encoding/json"
+	"io/fs"
+	"log"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+//go:embed web
+var webFS embed.FS
+
+const (
+	recordingsDir = "/recordings"
+	videosSubdir  = "xiaomi_camera_videos"
+	dataDir       = "/data"
+)
+
+type server struct {
+	idx       *Index
+	token     string
+	names     map[string]string
+	exportMax time.Duration
+	exportSem chan struct{}
+	tmpDir    string
+}
+
+func main() {
+	log.SetFlags(0)
+	rescan := envDuration("RESCAN_INTERVAL", 2*time.Minute)
+	exportMin, err := strconv.Atoi(env("EXPORT_MAX_MINUTES", "180"))
+	if err != nil || exportMin <= 0 {
+		log.Fatalf("EXPORT_MAX_MINUTES 必須是正整數")
+	}
+	tmp := filepath.Join(dataDir, "tmp")
+	os.RemoveAll(tmp) // 上次沒清掉的匯出暫存
+	if err := os.MkdirAll(tmp, 0755); err != nil {
+		log.Fatal(err)
+	}
+	s := &server{
+		idx:       NewIndex(filepath.Join(recordingsDir, videosSubdir), filepath.Join(dataDir, "index.json")),
+		token:     os.Getenv("TOKEN"),
+		names:     parseNames(os.Getenv("CAMERA_NAMES")),
+		exportMax: time.Duration(exportMin) * time.Minute,
+		exportSem: make(chan struct{}, 1),
+		tmpDir:    tmp,
+	}
+	if s.token == "" {
+		log.Printf("警告：TOKEN 沒有設定，網頁與 API 不需要密碼")
+	}
+	go func() {
+		for {
+			if err := s.idx.Scan(); err != nil {
+				log.Printf("index: 掃描失敗: %v", err)
+			}
+			time.Sleep(rescan)
+		}
+	}()
+
+	addr := env("LISTEN", ":8080")
+	log.Printf("影片服務啟動 %s，時區 %s，掃描間隔 %v", addr, time.Local, rescan)
+	log.Fatal(http.ListenAndServe(addr, s.routes()))
+}
+
+func (s *server) routes() http.Handler {
+	mux := http.NewServeMux()
+	web, _ := fs.Sub(webFS, "web")
+	mux.Handle("GET /", http.FileServer(http.FS(web))) // 靜態頁不驗證，登入在前端
+	mux.HandleFunc("GET /api/health", s.health)
+
+	api := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.auth(h)) }
+	api("GET /api/cameras", s.cameras)
+	api("GET /api/cameras/{id}/days", s.days)
+	api("GET /api/cameras/{id}/day/{date}", s.day)
+	api("GET /hls/{id}/{file}", s.playlist)
+	api("GET /seg/{id}/{file}", s.segment)
+	api("GET /api/export", s.export)
+	api("POST /api/rescan", s.rescan)
+	api("GET /api/smb/status", s.smbStatus)
+	return mux
+}
+
+func (s *server) auth(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.token != "" {
+			got := r.URL.Query().Get("t")
+			if b, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
+				got = b
+			}
+			if subtle.ConstantTimeCompare([]byte(got), []byte(s.token)) != 1 {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+func (s *server) health(w http.ResponseWriter, r *http.Request) {
+	s.idx.mu.RLock()
+	n, last := 0, s.idx.lastScan
+	for _, c := range s.idx.cams {
+		n += len(c.segs)
+	}
+	s.idx.mu.RUnlock()
+	writeJSON(w, map[string]any{"ok": true, "segments": n, "lastScan": last.Unix(), "auth": s.token != "",
+		"exportMaxMinutes": int(s.exportMax.Minutes())})
+}
+
+func (s *server) cameras(w http.ResponseWriter, r *http.Request) {
+	type cam struct {
+		ID        string `json:"id"`
+		Name      string `json:"name"`
+		Segments  int    `json:"segments"`
+		Bytes     int64  `json:"bytes"`
+		LastWrite int64  `json:"lastWrite"`
+		FirstDay  string `json:"firstDay"`
+		LastDay   string `json:"lastDay"`
+	}
+	s.idx.mu.RLock()
+	out := []cam{}
+	for id, c := range s.idx.cams {
+		x := cam{ID: id, Name: s.names[id], Segments: len(c.segs), Bytes: c.bytes, LastWrite: c.lastWrite}
+		if x.Name == "" {
+			x.Name = id
+		}
+		if n := len(c.dayList); n > 0 {
+			x.FirstDay, x.LastDay = c.dayList[0], c.dayList[n-1]
+		}
+		out = append(out, x)
+	}
+	s.idx.mu.RUnlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	writeJSON(w, out)
+}
+
+func (s *server) days(w http.ResponseWriter, r *http.Request) {
+	c := s.idx.cam(r.PathValue("id"))
+	if c == nil {
+		http.NotFound(w, r)
+		return
+	}
+	writeJSON(w, append([]string{}, c.dayList...))
+}
+
+func (s *server) day(w http.ResponseWriter, r *http.Request) {
+	segs := s.idx.Day(r.PathValue("id"), r.PathValue("date"))
+	if len(segs) == 0 {
+		http.NotFound(w, r)
+		return
+	}
+	last := segs[len(segs)-1]
+	writeJSON(w, map[string]any{"date": r.PathValue("date"), "duration": last.Off + last.Dur, "segments": segs})
+}
+
+func (s *server) rescan(w http.ResponseWriter, r *http.Request) {
+	if err := s.idx.Scan(); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	s.health(w, r)
+}
+
+func (s *server) smbStatus(w http.ResponseWriter, r *http.Request) {
+	running := func(name string) bool { return exec.Command("pgrep", "-x", name).Run() == nil }
+	res := map[string]any{
+		"enabled": env("SMB_ENABLED", "true") == "true",
+		"smbd":    running("smbd"),
+		"nmbd":    running("nmbd"),
+		"share":   env("SMB_SHARE", "Xiaomi_Backup"),
+	}
+	if out, err := exec.CommandContext(r.Context(), "smbstatus", "--json").Output(); err == nil {
+		res["status"] = json.RawMessage(out)
+	}
+	writeJSON(w, res)
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	json.NewEncoder(w).Encode(v)
+}
+
+func env(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return def
+}
+
+func envDuration(k string, def time.Duration) time.Duration {
+	v := os.Getenv(k)
+	if v == "" {
+		return def
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d < 10*time.Second {
+		log.Fatalf("%s=%q 格式錯誤（例：2m，最少 10s）", k, v)
+	}
+	return d
+}
+
+// "id=名稱;id2=名稱2"
+func parseNames(v string) map[string]string {
+	m := map[string]string{}
+	for _, p := range strings.Split(v, ";") {
+		if k, n, ok := strings.Cut(p, "="); ok && strings.TrimSpace(k) != "" {
+			m[strings.TrimSpace(k)] = strings.TrimSpace(n)
+		}
+	}
+	return m
+}

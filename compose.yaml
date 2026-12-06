@@ -1,0 +1,38 @@
+services:
+  xiaomi-nvr:
+    build: .
+    container_name: xiaomi-nvr
+    hostname: XIAOMI-NAS
+    restart: unless-stopped
+    networks:
+      lan_macvlan:
+        ipv4_address: 192.168.50.220   # 沿用舊容器的 IP，攝影機不用改設定
+      default: {}                      # 網頁走 bridge，經主機 8090 發布
+    ports:
+      - "8090:8080"
+    environment:
+      TZ: Asia/Taipei
+      PUID: "1001"
+      PGID: "1001"
+      SMB_ENABLED: "true"
+      SMB_USER: xiaomi_cam
+      SMB_PASS: ${SMB_PASS:?請在 .env 設定 SMB_PASS}
+      SMB_SHARE: Xiaomi_Backup
+      SMB_HOSTS_ALLOW: 192.168.50.0/24
+      TOKEN: ${TOKEN:-}
+      CAMERA_NAMES: ""
+      RESCAN_INTERVAL: 2m
+      EXPORT_MAX_MINUTES: "180"
+    volumes:
+      - /home/data/xiaomi_backup:/recordings
+      - ./data:/data
+
+networks:
+  lan_macvlan:
+    driver: macvlan
+    driver_opts:
+      parent: enp3s0
+    ipam:
+      config:
+        - subnet: 192.168.50.0/24
+          gateway: 192.168.50.1

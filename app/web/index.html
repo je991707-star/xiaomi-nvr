@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>小米攝影機回放</title>
+<link rel="stylesheet" href="style.css">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="theme-color" content="#1c1c1c">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+</head>
+<body>
+<header>
+  <select id="cam" aria-label="攝影機"></select>
+  <div class="date">
+    <button id="prevDay" title="前一個有錄影的日期" aria-label="前一天">‹</button>
+    <input type="date" id="date" aria-label="日期">
+    <button id="nextDay" title="後一個有錄影的日期" aria-label="後一天">›</button>
+  </div>
+  <span id="clock" aria-live="off"></span>
+  <a href="status.html" class="button">狀態</a>
+</header>
+
+<main>
+  <div id="player">
+    <video id="video" playsinline muted></video>
+    <div id="msg" hidden></div>
+  </div>
+
+  <canvas id="timeline" aria-label="時間軸：拖曳移動、點一下跳過去、滾輪縮放"></canvas>
+
+  <div class="controls">
+    <button data-skip="-60" title="Shift+←">−1分</button>
+    <button data-skip="-10" title="←">−10秒</button>
+    <button id="play" title="空白鍵">▶</button>
+    <button data-skip="10" title="→">+10秒</button>
+    <button data-skip="60" title="Shift+→">+1分</button>
+    <span class="rates">
+      <button data-rate="1" class="on" title="1">1x</button>
+      <button data-rate="2" title="2">2x</button>
+      <button data-rate="4" title="3">4x</button>
+      <button data-rate="8" title="4">8x</button>
+    </span>
+    <button id="mute" title="靜音">🔇</button>
+    <button id="full" title="F">全螢幕</button>
+  </div>
+
+  <div class="export">
+    <button id="setIn">設為起點</button>
+    <span id="inTime">--:--:--</span>
+    <button id="setOut">設為終點</button>
+    <span id="outTime">--:--:--</span>
+    <a id="download" class="button" aria-disabled="true">下載 mp4</a>
+    <button id="clearRange" title="清除起終點">✕</button>
+  </div>
+</main>
+
+<script src="vendor/hls.min.js"></script>
+<script src="common.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

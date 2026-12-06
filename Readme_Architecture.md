@@ -1,0 +1,157 @@
+# 架構說明
+
+單一容器（`xiaomi-nvr`）同時提供：給舊款小米攝影機寫入的 SMB1 分享、影片服務（Go）、網頁介面。
+
+## 目錄
+
+| 路徑 | 內容 |
+|---|---|
+| `README.md` | 使用說明：建立 Dockge 堆疊、從舊容器搬家與回復、更新、Tailscale、使用方式 |
+| `TESTING.md` | 測試紀錄（測了什麼、結果、哪些沒測到） |
+| `Dockerfile` | 映像建置 |
+| `compose.yaml` | 正式部署（Dockge 堆疊），SMB 走 macvlan、網頁走 bridge |
+| `.env.example` | `.env` 範本（`SMB_PASS`、`TOKEN`），`.env` 不進 git |
+| `rootfs/` | 原樣複製進映像根目錄的檔案（s6 服務、腳本） |
+| `app/` | 影片服務（Go，只用標準函式庫），`app/web/` 是用 embed 包進執行檔的網頁 |
+| `app/web/vendor/` | hls.js 1.7.4（`hls.min.js` 與授權檔），放在專案裡，不從 CDN 載入 |
+| `test/compose.test.yaml` | 開發測試用堆疊 |
+| `test/gen-fake.sh` | 產生仿小米的假錄影 |
+| `test/verify.sh` | 影片服務驗證（假錄影） |
+| `test/verify-real.sh` | 用真實錄影做唯讀驗證 |
+
+## 實際錄影格式
+
+- 影片是 **HEVC（H.265）Main**，`hvc1`，1920×1088，約 15fps（實際是變動幀率），沒有 B 幀，約每 4 秒一個關鍵幀。
+- 聲音是 **PCM A-law 8kHz 單聲道**。有些檔的音軌比影片長約 2 秒，所以 `mvhd`（最長那一軌）不能當作片段長度。
+- 容器是 `mp42` 品牌，結構接近 QuickTime：ffmpeg 的 mp4 封裝器不收 A-law，要用 mov 封裝器才寫得出同樣的檔。
+- 錄影根目錄有 `.deleted/`（攝影機自己用的），索引會略過。
+- 檔名裡的時間不精確：相鄰兩檔的開始時間差減去前一檔長度，常見 ±1~3 秒、偶爾 5 秒（檔案其實是連續的）。所以網頁顯示的時間和畫面上攝影機自己壓的時間可能差幾秒；播放位置不受影響，因為播放清單是按片段順序接起來的。
+
+## Dockerfile
+
+- 兩階段建置：`golang:1.27-alpine` 先執行 `go vet`、`go test`（測試沒過就建置失敗），再編出靜態執行檔 `/usr/local/bin/nvr`。
+- `HEALTHCHECK` 打 `/api/health`。
+- 基底 `alpine:3.25`，`apk` 安裝 `samba samba-client s6-overlay ffmpeg tzdata`。s6-overlay 用 Alpine 套件，不從 GitHub 下載。`samba-client` 提供容器內的 `smbclient`，用來除錯。
+- `COPY rootfs/ /` 之後 `chmod +x` 服務腳本：從 Windows 複製過來的檔案沒有執行權限。`.gitattributes` 強制 LF，避免 CRLF 讓 shell 腳本壞掉。
+- `S6_KEEP_ENV=1`：服務腳本直接讀得到 compose 的環境變數，不需要 `with-contenv`。
+- `S6_BEHAVIOUR_IF_STAGE2_FAILS=2`：初始化（例如缺 `SMB_PASS`）失敗時，容器直接停止，不會半殘地跑下去。
+- 入口是 `/init`（s6-overlay）。
+
+## s6-overlay 服務（`rootfs/etc/s6-overlay/`）
+
+| 服務 | 類型 | 說明 |
+|---|---|---|
+| `init-smb` | oneshot | 執行 `scripts/init-smb` |
+| `smbd` | longrun，依賴 `init-smb` | `smbd --foreground --no-process-group --debug-stdout` |
+| `nmbd` | longrun，依賴 `init-smb` | `nmbd ...`（NetBIOS，讓攝影機搜尋得到） |
+| `nvr` | longrun | 影片服務 `/usr/local/bin/nvr`，不依賴 Samba |
+
+- 要啟動的服務列在 `user-bundles.d/user/contents.d/`。舊位置 `s6-rc.d/user` 在 s6-overlay 3.2 已經不建議使用。
+- `SMB_ENABLED` 不是 `true` 時，`smbd`/`nmbd` 的 run 腳本改成執行 `sleep infinity`，不啟動 Samba。
+
+### `scripts/init-smb`
+
+1. 檢查 `SMB_USER`、`SMB_PASS`，缺少就以非 0 結束（容器停止）。
+2. 依照 `PUID`/`PGID` 建立群組與使用者（重啟時已存在就略過）。
+3. 用環境變數產生 `/etc/samba/smb.conf`，內容和舊的 `dperson/samba` 容器（`-n -S -p`、`ntlm auth = yes`、hosts allow/deny）等價：
+   - `server min protocol = NT1`
+   - `ntlm auth = yes`（testparm 顯示為 `ntlmv1-permitted`）
+   - `hosts allow = $SMB_HOSTS_ALLOW`、`hosts deny = 0.0.0.0/0`
+   - 分享 `$SMB_SHARE`，路徑 `/recordings`：不可瀏覽、不允許 guest、`valid users`/`force user`、檔案 0664、資料夾 0775
+4. `smbpasswd -s -a` 設定密碼（從 stdin 傳入，不會出現在命令列）。
+5. 只對 `/recordings` 最上層執行 `chown PUID:PGID`、`chmod 0775`，不遞迴：上萬個舊檔每次啟動都 chown 太慢，而且舊檔本來就是 1001。
+6. `testparm` 驗證設定。
+
+## 影片服務（`app/`）
+
+固定路徑：錄影根目錄 `/recordings/xiaomi_camera_videos`、快取 `/data/index.json`、匯出暫存 `/data/tmp`（啟動時清空）。
+讀取的環境變數：`TOKEN`、`CAMERA_NAMES`、`RESCAN_INTERVAL`（最少 10s）、`EXPORT_MAX_MINUTES`、`SMB_ENABLED`、`SMB_SHARE`、`LISTEN`（預設 `:8080`）。時區用 `TZ`。
+
+### `index.go`：索引
+
+- 掃描 `<攝影機ID>/<YYYYMMDDHH>/<MM>M<SS>S_<unix>.mp4`。開始時間取檔名裡的 unix 秒，「哪一天」用 `TZ` 的本地日期切，跨過午夜的片段算在開始那天。以 `.` 開頭的資料夾略過。
+- 修改時間在 20 秒內的檔視為還在寫，這次不收。但 `bytes`、`lastWrite` 會算進去，給狀態頁用。
+- 片段長度：直接解析 mp4 box，從 `moov/trak/mdia` 找 `hdlr = vide` 那一軌的 `mdhd` 取長度。沒有影片軌才退回用 `mvhd`。支援 64 位元 box 長度，moov 在檔頭或檔尾都可以。
+- 快取以「路徑 + 大小 + 修改時間」為鍵存在 `/data/index.json`，大小或時間沒變就不重新解析。解析失敗的檔記成長度 0，不放進索引，也不會每次重試。
+- 每次掃描建好新資料再整個換掉（RWMutex），API 不會讀到掃到一半的狀態。`scanMu` 讓定時掃描和 `POST /api/rescan` 不會重疊。
+- 實測（2.47 萬個真實檔）：第一次冷掃描約 4 分鐘，這段時間 API 是空的；有快取之後約 0.1 秒。
+- `Day()` 回傳當天片段，`off` 是播放清單裡的累積位置（空檔已壓縮）。`Find()` 用二分搜尋，`Range()` 給匯出用。
+
+### `media.go`：HLS 與匯出
+
+- `GET /hls/{id}/{YYYY-MM-DD}.m3u8`：一個 mp4 一段，`#EXTINF` 用影片軌長度，片段網址是 `/seg/{id}/{unix}.ts?off=<累積位置>`，有帶 `?t=` 就附在每段後面。過去的日期是 `VOD` 加 `ENDLIST`；今天是 `EVENT`、不加 `ENDLIST`，播放器會定期重抓清單。
+- `GET /seg/{id}/{unix}.ts?off=`：片段只用索引查路徑（不從網址組路徑）。ffmpeg 參數：
+  - `-c:v copy`：HEVC 不重新編碼。
+  - 音軌 A-law 轉 AAC 16kHz 單聲道 32k：MPEG-TS 和瀏覽器都不支援 A-law。
+  - `-t <影片長度>`：切掉比影片長的音軌。
+  - `-output_ts_offset off`、`-muxdelay 0 -muxpreload 0`：讓整天的時間戳從 0 開始、連續不斷。
+  - AAC 編碼器開頭會補 1024 個 sample（64ms），所以加 `atrim=end=dur-0.064,asetpts=PTS+0.064/TB`，讓每段音軌剛好落在 `[off, off+dur]`。不加的話，每段音軌會和上一段重疊 64ms，第一段還會出現負時間戳。
+  - 用 request context 執行，客戶端取消請求（例如快轉到別處）時，ffmpeg 會被終止。
+- `GET /api/export?cam=&start=&end=`（unix 秒）：
+  - 用 concat demuxer 加每檔的 `inpoint`/`outpoint`（以影片長度為準），`-c copy`。
+  - 用 `-f mov -brand mp42` 輸出 `.mp4`，和攝影機原檔同一種結構，音軌保留原始 A-law，完全無損。
+  - 起點會落在前一個關鍵幀；中間的空檔會被直接接起來。
+  - 同一時間只做一個匯出，再有請求回 429。暫存檔做完就刪。
+
+### `main.go`：路由與驗證
+
+- `GET /api/health`：`{ok, segments, lastScan, auth, exportMaxMinutes}`，網頁用 `auth` 判斷要不要登入、用 `exportMaxMinutes` 先檢查匯出長度。
+
+- 只有 `GET /`（靜態網頁）和 `GET /api/health` 不需要驗證，其他都要 `Authorization: Bearer <TOKEN>` 或 `?t=<TOKEN>`，用 constant-time 比對。`TOKEN` 留空就全部開放，log 會出現警告。
+- `GET /api/cameras`：每台的 `id`、`name`（來自 `CAMERA_NAMES`）、`segments`、`bytes`、`lastWrite`、`firstDay`、`lastDay`。
+- `GET /api/cameras/{id}/days`、`GET /api/cameras/{id}/day/{date}`：日期 `YYYY-MM-DD`；當天的資料是 `{date, duration, segments:[{start, dur, off}]}`。
+- `POST /api/rescan`：同步掃描完才回應，內容和 health 相同。
+- `GET /api/smb/status`：用 `pgrep` 看 smbd/nmbd 有沒有在跑，`smbstatus --json` 的結果原樣放在 `status` 欄位。
+
+### `web/`：網頁
+
+| 檔案 | 內容 |
+|---|---|
+| `index.html`、`app.js` | 回放頁（首頁） |
+| `status.html`、`status.js` | 狀態頁 |
+| `common.js` | 兩頁共用：登入框（由 JS 插入 `<dialog>`）、`api()`、`health()`、時間格式 |
+| `style.css` | 兩頁共用的樣式，狀態頁用 `body.status` |
+| `manifest.json`、`icon-180/192/512.png` | PWA |
+
+#### 回放頁
+
+- 兩種時間：`real` 是真實 unix 秒，`pos` 是播放清單位置（`video.currentTime`，空檔已壓縮）。`realToPos`／`posToReal` 用 `/api/cameras/{id}/day/{date}` 的 `start`/`off` 做二分搜尋換算。真實時間落在空檔時，往後跳到下一段開頭；`back` 模式則退到上一段結尾。
+- 播放：hls.js（`Hls.isSupported()`，iOS 17.1 以上靠 ManagedMediaSource 也走這條），`startPosition` 指定起點。沒有 MSE 才退回原生 HLS，但原生 HLS 不支援 TS 裡的 HEVC，只是最後手段。啟動時用 `isTypeSupported('hvc1…')` 檢查，不支援就提示改用 Chrome／Edge／Safari。
+- 起點：今天從最後一段結尾前 60 秒開始，過去的日期從第一段開始。過去的日期播完會接著播下一個有錄影的日期。今天每 60 秒重抓片段資料（hls.js 自己會重抓 EVENT 播放清單）。
+- 快轉佇列：`seekPos` 只記下最新目標，`runSeek` 一次只設一個 `currentTime`，等 `seeked` 後才處理下一個；中間的目標都會被丟掉。等待期間時間軸與時鐘先顯示目標（`targetPos`）。±10 秒／±1 分鐘用播放位置計算，空檔不算時間，連按會累加在目標上。
+- 時間軸（Canvas）：紅線固定在中間；拖曳時只移動畫面，放開才跳過去；沒移動超過 4px 算點一下，直接跳到點的時間；滾輪或雙指縮放 2 分鐘～24 小時，範圍存在 localStorage。刻度間距都整除 86400，所以會對齊本地午夜（假設瀏覽器和 NAS 同時區）。
+- 控制：±10 秒、±1 分鐘、播放／暫停、1x/2x/4x/8x、靜音（自動播放規定必須先靜音）、全螢幕（`#player` 用 `requestFullscreen`，iPhone 用 `video.webkitEnterFullscreen`）。
+- 鍵盤：空白鍵、←/→、Shift+←/→、1~4 倍速、F 全螢幕。焦點在輸入框或登入框時不處理；放開空白鍵時取消按鈕的預設動作，避免同時按到有焦點的按鈕。
+- 匯出：「設為起點／終點」取目前的真實時間，在時間軸上標成藍色範圍。檢查終點在起點之後、不超過 `exportMaxMinutes` 才啟用下載連結（`/api/export?...&t=`，帶 `download` 屬性）。
+- 登入（`common.js`）：`/api/health` 回 `auth: true` 且 localStorage 沒有密碼時，顯示 `<dialog>` 登入框；任何 API 回 401 也會重新顯示，並標示「密碼錯誤」。密碼存在 localStorage 的 `nvr_token`，API 用 Bearer，播放清單與匯出用 `?t=`（伺服器會把 `t` 附到每段網址）。Esc 不能關掉登入框。
+- localStorage：`nvr_token`、`nvr_cam`（上次選的攝影機）、`nvr_span`（時間軸範圍）。
+- 標頭右邊有「狀態」連結到狀態頁。
+
+#### 狀態頁
+- 同時讀 `/api/health`、`/api/cameras`、`/api/smb/status`，每 30 秒更新一次（分頁在背景時不更新）。
+- 攝影機：名稱（有取名時下面附 ID）、最後寫入（幾分鐘前與時間）、片段數、佔用空間、最早～最新錄影日期。超過 30 分鐘沒寫入就顯示橘色 ⚠（攝影機大約每幾分鐘批次上傳一次）。
+- 索引：總片段數、上次掃描時間；「重新掃描」按鈕呼叫 `POST /api/rescan`，等掃描完才更新。
+- Samba：`SMB_ENABLED=false` 時顯示已停用；否則顯示分享名稱、smbd／nmbd 是否執行中，以及 `smbstatus --json` 的 `sessions` 列表（來源 IP、帳號、協定、連線時間）。攝影機只在上傳時連線，所以常常是空的。
+- 從 API 來的文字都先跳脫 HTML 才放進表格。
+
+#### PWA
+- `manifest.json`：`display: standalone`、深色主題、192／512 圖示（`any maskable`，圖案在安全範圍內）。iOS 用 `apple-touch-icon`（180）與 `apple-mobile-web-app-capable`。
+- 圖示（黑底、白環、紅點）是用映像裡的 ffmpeg `geq` 濾鏡畫的，沒有外部素材。
+- 沒有 service worker：影片一定要連 NAS，離線快取沒有意義。Chrome 只有在 HTTPS（或 localhost）下才會當成 App 安裝，用 `http://<NAS>:8090` 加到主畫面只會是捷徑；iOS Safari 的「加入主畫面」在 http 下也能全螢幕開啟。要在 Android 裝成真正的 App，可以用 Tailscale 的 HTTPS（`tailscale serve`）。
+
+## compose.yaml
+
+- `lan_macvlan`（母網卡 `enp3s0`，`192.168.50.220`）：只給 SMB 139/445 用。Debian 主機本身的 smbd 佔用了主機的 139/445，所以 SMB 不能走 bridge 發布。
+- `default`（bridge）：發布 `8090:8080`，讓主機上的 Tailscale 也連得到網頁。
+- 錄影 `/home/data/xiaomi_backup` → `/recordings`；索引快取 `./data` → `/data`。
+- `SMB_PASS` 用 `${SMB_PASS:?}` 強制必須在 `.env` 設定。
+- 正式部署：在 NAS 上把 GitHub repo `git clone` 到 `/opt/stacks/xiaomi-nvr/`，由 Dockge 管理；`.env`、`data/` 在 `.gitignore` 裡，`git pull` 不會動到。`build: .` 是本機建置，Dockge 的「更新」只會 pull，不會重建，改程式後要 `docker compose up -d --build`。回復舊容器前要用 `docker compose down`，因為 Dockge 的「停止」不會刪 macvlan 網路，會和舊容器的網段衝突。
+
+## 測試堆疊（`test/compose.test.yaml`）
+
+- 容器名稱 `xiaomi-nvr-test`，專案名稱 `xiaomi-nvr-test`，不用 macvlan（避免和舊容器的 `.220` 衝突）。
+- SMB 發布到主機 `1445`/`1139`，網頁發布到 `8091`；錄影掛 `test/work/recordings`（不進 git）。
+- `SMB_HOSTS_ALLOW` 多放了 `172.16.0.0/12`：經 bridge 進來的連線來源可能是 docker 網段。
+- smbclient 預設的最低協定是 SMB2，測 SMB1 時客戶端要加 `--option='client min protocol=NT1'`。
+- `gen-fake.sh`：攝影機 `788b2a0c1234`，2026-11-30 23:58~23:59（跨午夜）、2026-12-01 14:00~14:02，空 8 分鐘，再 14:10~14:12，秒數故意有 1 秒誤差。檔案都是 HEVC 無 B 幀、每 4 秒一個關鍵幀、影片 60.13 秒、A-law 音軌 62.28 秒，用 `-f mov -brand mp42` 輸出。每個檔色相不同，每一格畫面都不一樣。
+- `verify.sh`：比對「播放清單位置 → 畫面」是否和「原始檔對應秒數 → 畫面」是同一格（也確認相鄰那一格不同，比對抓得到 1 格的誤差），另外檢查整天時間戳連續、解碼無錯誤、跨午夜、匯出、驗證與參數檢查。ffmpeg 9.1 的 HLS demuxer 在輸入端 `-ss` 不會真的跳過去（連 ffmpeg 自己產生的標準 HLS 也一樣），所以播放清單這邊用輸出端 `-ss`，依時間戳選格。

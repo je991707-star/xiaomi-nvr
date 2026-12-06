@@ -1,0 +1,36 @@
+:root { color-scheme: dark; --bg: #111; --panel: #1c1c1c; --line: #333; --fg: #ddd; --rec: #2f7d4f; --accent: #e33; --sel: rgba(80, 150, 255, .35); }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 14px/1.4 system-ui, sans-serif; }
+body { display: flex; flex-direction: column; padding-bottom: env(safe-area-inset-bottom); }
+header, .controls, .export { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px; background: var(--panel); }
+header { border-bottom: 1px solid var(--line); }
+.date { display: flex; gap: 2px; }
+#clock { margin-left: auto; font-variant-numeric: tabular-nums; font-size: 16px; }
+main { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+#player { position: relative; flex: 1; min-height: 180px; background: #000; display: flex; }
+#video { width: 100%; height: 100%; object-fit: contain; }
+#msg { position: absolute; inset: auto 0 40%; text-align: center; padding: 8px; background: rgba(0, 0, 0, .7); }
+#timeline { width: 100%; height: 72px; display: block; touch-action: none; cursor: grab; background: #181818; }
+#timeline:active { cursor: grabbing; }
+button, select, input, .button { background: #2a2a2a; color: var(--fg); border: 1px solid #444; border-radius: 4px; padding: 5px 9px; font: inherit; }
+button, .button { cursor: pointer; text-decoration: none; }
+button:hover, .button:hover { background: #383838; }
+button.on { background: #3a5f8f; border-color: #5a86c0; }
+.button[aria-disabled="true"] { opacity: .4; pointer-events: none; }
+.rates { display: inline-flex; gap: 2px; }
+.export span { font-variant-numeric: tabular-nums; min-width: 6.5em; }
+dialog { background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; }
+dialog::backdrop { background: rgba(0, 0, 0, .7); }
+.err { color: #f66; }
+#player:fullscreen #video { object-fit: contain; }
+@media (max-width: 600px) { .controls button, .export button { padding: 7px 8px; } }
+body.status { overflow: auto; height: auto; min-height: 100%; }
+.status main { padding: 8px 12px; gap: 4px; }
+.status h2 { font-size: 15px; margin: 14px 0 6px; }
+.status table { border-collapse: collapse; width: 100%; }
+.status th, .status td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.status th { color: #999; font-weight: normal; }
+.scroll { overflow-x: auto; }
+.dim { color: #888; font-size: 12px; }
+.good { color: #6c6; }
+.warn { color: #fa4; }

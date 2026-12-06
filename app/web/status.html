@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>狀態 - 小米攝影機回放</title>
+<link rel="stylesheet" href="style.css">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="theme-color" content="#1c1c1c">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+</head>
+<body class="status">
+<header>
+  <a href="./" class="button">‹ 回放</a>
+  <strong>狀態</strong>
+  <button id="rescan" style="margin-left:auto">重新掃描</button>
+</header>
+<main>
+  <section>
+    <h2>攝影機</h2>
+    <div class="scroll"><table>
+      <thead><tr><th>名稱</th><th>最後寫入</th><th>片段數</th><th>佔用空間</th><th>錄影日期</th></tr></thead>
+      <tbody id="cams"></tbody>
+    </table></div>
+  </section>
+  <section>
+    <h2>索引</h2>
+    <p id="index">讀取中…</p>
+  </section>
+  <section>
+    <h2>Samba（SMB1）</h2>
+    <p id="smb">讀取中…</p>
+    <div class="scroll"><table>
+      <thead><tr><th>來源</th><th>帳號</th><th>協定</th><th>連線時間</th></tr></thead>
+      <tbody id="sessions"></tbody>
+    </table></div>
+  </section>
+  <p id="updated" class="dim"></p>
+</main>
+<script src="common.js"></script>
+<script src="status.js"></script>
+</body>
+</html>

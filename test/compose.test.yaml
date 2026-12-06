@@ -1,0 +1,27 @@
+# 開發測試用：不用 macvlan（避免和舊容器的 192.168.50.220 衝突），
+# SMB 改發布到主機 1445/1139，錄影資料夾用 ./work/recordings 暫存。
+# 用法：cd test && docker compose -f compose.test.yaml -p xiaomi-nvr-test up -d --build
+services:
+  xiaomi-nvr-test:
+    build: ..
+    container_name: xiaomi-nvr-test
+    hostname: XIAOMI-NAS
+    ports:
+      - "1445:445"
+      - "1139:139"
+      - "8091:8080"
+    environment:
+      TZ: Asia/Taipei
+      PUID: "1001"
+      PGID: "1001"
+      SMB_USER: xiaomi_cam
+      SMB_PASS: ${SMB_PASS:?}
+      SMB_SHARE: Xiaomi_Backup
+      # bridge 進來的連線來源是 docker 閘道，所以測試時要多允許 172.16.0.0/12
+      SMB_HOSTS_ALLOW: 192.168.50.0/24 172.16.0.0/12 127.0.0.1
+      TOKEN: ${TOKEN:-}
+      RESCAN_INTERVAL: 30s
+      EXPORT_MAX_MINUTES: "180"
+    volumes:
+      - ./work/recordings:/recordings
+      - ./work/data:/data
