@@ -1,3 +1,5 @@
 #!/bin/sh
 [ "${SMB_ENABLED:-true}" = "true" ] || exec sleep infinity
+# 相容模式沒有 -n 就不啟動 nmbd
+[ "$(cat /etc/xiaomi-nvr/nmbd 2>/dev/null || echo yes)" = "yes" ] || exec sleep infinity
 exec nmbd --foreground --no-process-group --debug-stdout

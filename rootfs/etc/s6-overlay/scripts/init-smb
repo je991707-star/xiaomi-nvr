@@ -1,16 +1,54 @@
 #!/bin/sh
-# 產生 smb.conf、建立攝影機帳號、修正 /recordings 擁有者（對應 dperson/samba 的 -p）
+# 建立 Samba 帳號、產生或套用 smb.conf、修正錄影資料夾擁有者。
+# dperson 相容模式：entrypoint 已經把參數解析到 /etc/xiaomi-nvr/；否則用 SMB_* 環境變數。
 set -eu
 
 : "${SMB_ENABLED:=true}"
 [ "$SMB_ENABLED" = "true" ] || { echo "init-smb: SMB_ENABLED=$SMB_ENABLED，略過 Samba"; exit 0; }
+: "${PUID:=1001}"
+: "${PGID:=1001}"
+: "${RECORDINGS_DIR:=/recordings}"
+C=/etc/xiaomi-nvr
+
+# 只修正最上層，不遞迴：上萬個舊檔每次啟動都 chown 太慢，舊檔本來就是 PUID:PGID
+fix_perms() {
+  mkdir -p "$1"
+  chown "$PUID:$PGID" "$1"
+  chmod 0775 "$1"
+}
+
+if [ -f "$C/smb.conf" ]; then
+  # 檔案擁有者：照 dperson 用 force user / force group，固定是 PUID:PGID（帳號名稱沿用已存在的）
+  fgrp=$(getent group "$PGID" | cut -d: -f1 || true)
+  [ -n "$fgrp" ] || { fgrp=smb; addgroup -g "$PGID" "$fgrp"; }
+  fusr=$(getent passwd "$PUID" | cut -d: -f1 || true)
+  [ -n "$fusr" ] || { fusr=smbuser; adduser -D -H -u "$PUID" -G "$fgrp" -s /sbin/nologin -g "Samba User" "$fusr"; }
+
+  # -u：帳號;密碼[;UID;群組;GID]，沒給 UID 就自動配
+  sep=$(printf '\037') # 欄位分隔：不是空白字元，連續的空欄位不會被合併
+  while IFS="$sep" read -r name pass uid grp gid; do
+    if [ -n "$grp" ] && ! getent group "$grp" >/dev/null; then addgroup ${gid:+-g "$gid"} "$grp"; fi
+    id "$name" >/dev/null 2>&1 || adduser -D -H -s /sbin/nologin ${uid:+-u "$uid"} ${grp:+-G "$grp"} "$name"
+    printf '%s\n%s\n' "$pass" "$pass" | smbpasswd -s -a "$name" >/dev/null
+    smbpasswd -e "$name" >/dev/null
+  done < "$C/users"
+  rm -f "$C/users" # 密碼不留在容器裡
+
+  sed -e "s/@FORCE_USER@/$fusr/" -e "s/@FORCE_GROUP@/$fgrp/" "$C/smb.conf" > /etc/samba/smb.conf
+  if [ -f "$C/fix-perms" ]; then
+    while IFS= read -r d; do fix_perms "$d"; done < "$C/fix-perms"
+  else
+    while IFS= read -r d; do mkdir -p "$d"; done < "$C/paths"
+  fi
+  testparm -s >/dev/null 2>&1 || { testparm -s; exit 1; }
+  echo "init-smb: dperson 相容模式，force user $fusr($PUID) / group $fgrp($PGID)"
+  exit 0
+fi
 
 : "${SMB_USER:?SMB_USER 必填}"
 : "${SMB_PASS:?SMB_PASS 必填（寫在 .env）}"
 : "${SMB_SHARE:=Xiaomi_Backup}"
 : "${SMB_HOSTS_ALLOW:=192.168.50.0/24}"
-: "${PUID:=1001}"
-: "${PGID:=1001}"
 
 # 群組 / 使用者：容器重啟時檔案系統還在，所以先檢查
 grp=$(getent group "$PGID" | cut -d: -f1 || true)
@@ -35,7 +73,7 @@ cat > /etc/samba/smb.conf <<EOF
    log level = 1
 
 [$SMB_SHARE]
-   path = /recordings
+   path = $RECORDINGS_DIR
    browseable = no
    read only = no
    guest ok = no
@@ -48,10 +86,7 @@ EOF
 printf '%s\n%s\n' "$SMB_PASS" "$SMB_PASS" | smbpasswd -s -a "$SMB_USER" >/dev/null
 smbpasswd -e "$SMB_USER" >/dev/null
 
-# 只修正最上層，不遞迴：上萬個舊檔每次啟動都 chown 太慢，舊檔本來就是 1001
-mkdir -p /recordings
-chown "$PUID:$PGID" /recordings
-chmod 0775 /recordings
+fix_perms "$RECORDINGS_DIR"
 
 testparm -s >/dev/null 2>&1 || { testparm -s; exit 1; }
 echo "init-smb: 分享 [$SMB_SHARE] 使用者 $SMB_USER ($PUID:$PGID) 允許 $SMB_HOSTS_ALLOW"

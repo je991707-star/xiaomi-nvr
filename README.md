@@ -166,8 +166,23 @@ sudo tailscale serve --bg http://127.0.0.1:8090
 | `TOKEN` | `.env` | 網頁／API 的密碼，留空就不驗證 |
 | `CAMERA_NAMES` | 空 | 幫攝影機取名，格式 `資料夾ID=名稱;ID2=名稱2`，例如 `788b2a0c1234=客廳` |
 | `RESCAN_INTERVAL` | `2m` | 多久掃描一次新錄影（最少 `10s`） |
+| `RECORDINGS_DIR` | `/recordings` | 錄影資料夾（容器內路徑） |
 | `EXPORT_MAX_MINUTES` | `180` | 單次匯出上限（分鐘） |
 | `SEG_CONCURRENCY` | `4`（沒設時） | 同時轉封裝播放片段的 ffmpeg 數量上限，多人同時看或 CPU 較弱時可以調整 |
+
+另外也可以直接用舊 `dperson/samba` 的參數（`command:` 裡的 `-n -S -p -g -u -s`，以及 `USERID`／`GROUPID`），容器會自動切到相容模式，兩種都有時以參數為準：
+
+| 參數 | 作用 |
+|---|---|
+| `-n` | 啟動 nmbd（NetBIOS） |
+| `-S` | 最低協定 NT1（SMB1） |
+| `-p` | 啟動時修正分享資料夾最上層的擁有者與權限 |
+| `-r` | 關掉回收站（預設開，刪掉的檔移到分享內的 `.deleted/`） |
+| `-g "設定"` | 加一行 `[global]` 設定，可重複 |
+| `-u "帳號;密碼[;UID;群組;GID]"` | 建 SMB 帳號 |
+| `-s "名稱;路徑;browse;readonly;guest;users"` | 建分享；第一個分享的路徑就是錄影資料夾（除非有設 `RECORDINGS_DIR`） |
+
+其他 dperson 參數會印警告後略過。workgroup 是 `MYGROUP`，netbios 名稱是 compose 的 `hostname:`。
 
 錄影 `/home/data/xiaomi_backup` 掛到容器的 `/recordings`（攝影機要寫入，所以是可讀寫）；索引快取和匯出暫存放在堆疊資料夾的 `./data`。
 

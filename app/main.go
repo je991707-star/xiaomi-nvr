@@ -23,9 +23,8 @@ import (
 var webFS embed.FS
 
 const (
-	recordingsDir = "/recordings"
-	videosSubdir  = "xiaomi_camera_videos"
-	dataDir       = "/data"
+	videosSubdir = "xiaomi_camera_videos"
+	dataDir      = "/data"
 )
 
 type server struct {
@@ -53,7 +52,7 @@ func main() {
 		log.Fatal(err)
 	}
 	s := &server{
-		idx:       NewIndex(filepath.Join(recordingsDir, videosSubdir), filepath.Join(dataDir, "index.json")),
+		idx:       NewIndex(filepath.Join(env("RECORDINGS_DIR", "/recordings"), videosSubdir), filepath.Join(dataDir, "index.json")),
 		token:     os.Getenv("TOKEN"),
 		names:     parseNames(os.Getenv("CAMERA_NAMES")),
 		exportMax: time.Duration(exportMin) * time.Minute,

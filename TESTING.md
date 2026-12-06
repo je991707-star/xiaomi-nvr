@@ -19,6 +19,21 @@
 | `SMB_ENABLED=false` | ✅ smbd／nmbd 沒有啟動，影片服務照常 |
 | 缺 `SMB_PASS` | ✅ 容器直接停止；compose 沒有 `.env` 時也會在解析階段就報錯 |
 
+### dperson 相容模式（`test/compose.compat.yaml`，參數和正式 xiaomi-samba 堆疊相同）
+| 項目 | 結果 |
+|---|---|
+| 參數解析與啟動摘要 | ✅ 使用者、分享、MYGROUP、netbios XIAOMI-NAS、NT1、nmbd、-p、回收站、`-g` 都正確印出，密碼顯示 `***` |
+| testparm | ✅ `workgroup = MYGROUP`、`server min protocol = NT1`、`ntlm auth = ntlmv1-permitted`、`force user = smbuser`／`force group = smb`、回收站設定、hosts allow/deny、分享 `valid users = xiaomi_cam` 與 veto files |
+| 密碼暫存檔 | ✅ 啟動後 `/etc/xiaomi-nvr/users` 已刪除 |
+| 從主機經 2445 用 SMB1 + NTLMv1、不用 SPNEGO 登入、建資料夾、寫檔 | ✅ `smbstatus` 顯示協定 NT1 |
+| 新檔案擁有者 | ✅ 1001:1001，檔案 664、資料夾 775（登入帳號 xiaomi_cam 是 uid 1000，靠 force user/group） |
+| `-p` | ✅ `/storage` 是 1001:1001、775 |
+| 刪除走回收站 | ✅ 檔案移到 `/storage/.deleted/smbtest/hello.txt` |
+| 錯誤密碼 | ✅ `NT_STATUS_LOGON_FAILURE` |
+| 影片服務讀 `-s` 的路徑 | ✅ `/api/cameras` 列出 `/storage` 底下的攝影機與 8 段錄影 |
+| `-r`、沒有 `-n`、不認得的 `-x`、`-w GRP`、格式錯的 `-s`、同時有 `SMB_*` | ✅ 沒有回收站設定、nmbd 沒跑、各印一行警告／說明，容器照常啟動；省略 browse/readonly/guest 時照 dperson 預設，沒給 `-S` 時最低協定 SMB2 |
+| 環境變數模式（沒有參數）`verify.sh` | ✅ 25/25 |
+
 ### 影片服務（`test/verify.sh` 25 項全部通過）
 | 項目 | 結果 |
 |---|---|
@@ -81,6 +96,8 @@
 
 - **`tailscale serve` 實際代理與外出連線**：不改主機的 Tailscale 設定，只驗證了它會連的 `127.0.0.1` 路徑。
 
+- **相容模式接 macvlan 與真攝影機**：只在 bridge 上用 smbclient 模擬，Dockge 換掉 xiaomi-samba yaml 後要確認攝影機寫得進去、回收站與舊的 `.deleted/` 共存。
+- **相容模式的 `-u` 帶 UID／群組／GID**：程式有處理，但沒有實測。
 - **macvlan `.220` 與真攝影機寫入**：要先停舊容器，留給搬家時確認（README 第 2 節）。nmbd 廣播也一樣。
 - **VLC／ffplay 手動播放**：NAS 和這台電腦上都沒有。ffmpeg 9.1 讀 HLS 時，輸入端的 `-ss` 不會真的跳過去，所以快轉準確度改用逐格比對和瀏覽器實測來驗證。
 - **全螢幕**：內建瀏覽器擋掉了，按下去沒有反應也沒有錯誤，需要在一般的 Chrome／Edge 確認。

@@ -11,11 +11,12 @@
 | `Dockerfile` | 映像建置 |
 | `compose.yaml` | 正式部署（Dockge 堆疊），SMB 走 macvlan、網頁走 bridge |
 | `.env.example` | `.env` 範本（`SMB_PASS`、`TOKEN`），`.env` 不進 git |
-| `rootfs/` | 原樣複製進映像根目錄的檔案（s6 服務、腳本） |
+| `rootfs/` | 原樣複製進映像根目錄的檔案（入口 `usr/local/bin/entrypoint`、s6 服務、腳本） |
 | `app/` | 影片服務（Go，只用標準函式庫），`app/web/` 是用 embed 包進執行檔的網頁 |
 | `app/web/vendor/` | hls.js 1.7.4（`hls.min.js` 與授權檔），放在專案裡，不從 CDN 載入 |
 | `test/compose.test.yaml` | 開發測試用堆疊 |
 | `test/compose.net.yaml` | 網路驗證用堆疊（macvlan + bridge，驗證非對稱路由） |
+| `test/compose.compat.yaml` | dperson/samba 相容模式測試堆疊（參數和舊 xiaomi-samba 堆疊相同） |
 | `test/gen-fake.sh` | 產生仿小米的假錄影 |
 | `test/verify.sh` | 影片服務驗證（假錄影） |
 | `test/verify-real.sh` | 用真實錄影做唯讀驗證 |
@@ -36,7 +37,26 @@
 - `COPY rootfs/ /` 之後 `chmod +x` 服務腳本：從 Windows 複製過來的檔案沒有執行權限。`.gitattributes` 強制 LF，避免 CRLF 讓 shell 腳本壞掉。
 - `S6_KEEP_ENV=1`：服務腳本直接讀得到 compose 的環境變數，不需要 `with-contenv`。
 - `S6_BEHAVIOUR_IF_STAGE2_FAILS=2`：初始化（例如缺 `SMB_PASS`）失敗時，容器直接停止，不會半殘地跑下去。
-- 入口是 `/init`（s6-overlay）。
+- `ENTRYPOINT` 是 `/usr/local/bin/entrypoint`，解析完參數後 `exec /init`（s6-overlay）。
+
+### `rootfs/usr/local/bin/entrypoint`：兩種設定方式
+
+- **沒有參數 → 環境變數模式**：用 `SMB_*`（由 `init-smb` 產生 smb.conf），錄影 `RECORDINGS_DIR`（預設 `/recordings`）。
+- **有參數 → dperson/samba 相容模式**：把舊 `dperson/samba` 堆疊的 `command:` 原封不動搬過來就能用。兩種同時出現時以參數為準，log 會說明。
+- s6-overlay 的 `/init` 會把 CMD 當成主程式執行，所以參數不能直接傳給它：這裡用 `getopts` 解析完，寫成 `/etc/xiaomi-nvr/` 底下的檔案（每次啟動清掉重寫、目錄 700），再不帶參數 `exec /init`。`export` 的變數靠 `S6_KEEP_ENV=1` 傳給服務。
+- `USERID`／`GROUPID` 等同 `PUID`／`PGID`（預設 1001）。
+- 支援的參數：
+  - `-n`：啟動 nmbd（沒給就不跑 nmbd，寫在 `nmbd` 檔）。
+  - `-S`：`server min protocol = NT1`（沒給是 `SMB2_10`）。
+  - `-p`：啟動時修正分享資料夾最上層的擁有者與權限（不遞迴，寫在 `fix-perms` 檔）。
+  - `-r`：關掉回收站。預設和 dperson 一樣開啟：`vfs objects = recycle`，刪掉的檔移到分享內的 `.deleted/`（`keeptree`、`versions`、不限大小）。
+  - `-g "設定"`：可重複，原樣加到 `[global]` 最後（可以覆蓋前面的預設）。
+  - `-u "帳號;密碼[;UID;群組;GID]"`：寫進 `users`（欄位用 `\037` 分隔，因為空白類 IFS 會合併連續的空欄位；檔案 600，`init-smb` 用完就刪），log 只印 `***`。
+  - `-s "名稱;路徑;browse;readonly;guest;users"`：省略的欄位照 dperson 預設（都是 `yes`、`users=all`），不是 yes/no 會警告並用預設；`users` 不是 `all` 才加 `valid users`（逗號換成空白）；每個分享都有 dperson 的 `veto files` 與 `delete veto files = yes`。第 7 欄以後（admins、writelist、comment）只警告。
+  - 其他 dperson 參數（`-c -G -h -i -I -w -W`）、不認得的參數、缺參數值：印警告後略過，容器照常啟動。
+- `[global]` 照 dperson 的預設：`workgroup = MYGROUP`、`netbios name` = 主機名稱（前 15 字元，compose 的 `hostname:`）、`map to guest = bad user`、關印表機、`create/force create mode 0664`、`directory/force directory mode 0775`、`force user`／`force group`（先寫成 `@FORCE_USER@`／`@FORCE_GROUP@`，由 `init-smb` 換成 PUID/PGID 對應的帳號名稱），所以不管哪個帳號登入，檔案擁有者都固定是 PUID:PGID。
+- 錄影資料夾：`RECORDINGS_DIR` 有設就用它，否則用第一個 `-s` 的路徑（影片在其下的 `xiaomi_camera_videos/`）。
+- 啟動時印出生效的設定摘要（使用者、分享、協定、nmbd、回收站、`-g` 設定、錄影資料夾），密碼一律遮成 `***`。
 
 ## s6-overlay 服務（`rootfs/etc/s6-overlay/`）
 
@@ -44,7 +64,7 @@
 |---|---|---|
 | `init-smb` | oneshot | 執行 `scripts/init-smb` |
 | `smbd` | longrun，依賴 `init-smb` | `smbd --foreground --no-process-group --debug-stdout` |
-| `nmbd` | longrun，依賴 `init-smb` | `nmbd ...`（NetBIOS，讓攝影機搜尋得到） |
+| `nmbd` | longrun，依賴 `init-smb` | `nmbd ...`（NetBIOS，讓攝影機搜尋得到）；相容模式沒給 `-n` 時改成 `sleep infinity` |
 | `nvr` | longrun | 影片服務 `/usr/local/bin/nvr`，不依賴 Samba |
 
 - 要啟動的服務列在 `user-bundles.d/user/contents.d/`。舊位置 `s6-rc.d/user` 在 s6-overlay 3.2 已經不建議使用。
@@ -52,15 +72,24 @@
 
 ### `scripts/init-smb`
 
+相容模式（`/etc/xiaomi-nvr/smb.conf` 存在）：
+
+1. 確保有 GID=`PGID` 的群組（沒有就建 `smb`）和 UID=`PUID` 的帳號（沒有就建 `smbuser`），當作 `force user`／`force group`。
+2. 逐筆讀 `users` 建帳號（有群組/GID 就先建群組，沒給 UID 自動配）並 `smbpasswd -s -a`，讀完刪掉 `users`。
+3. 把佔位字換成帳號名稱後寫到 `/etc/samba/smb.conf`；有 `-p` 就對每個分享路徑做最上層 `chown PUID:PGID`、`chmod 0775`，否則只 `mkdir -p`。
+4. `testparm` 驗證後結束，不走下面的環境變數流程。
+
+環境變數模式：
+
 1. 檢查 `SMB_USER`、`SMB_PASS`，缺少就以非 0 結束（容器停止）。
 2. 依照 `PUID`/`PGID` 建立群組與使用者（重啟時已存在就略過）。
 3. 用環境變數產生 `/etc/samba/smb.conf`，內容和舊的 `dperson/samba` 容器（`-n -S -p`、`ntlm auth = yes`、hosts allow/deny）等價：
    - `server min protocol = NT1`
    - `ntlm auth = yes`（testparm 顯示為 `ntlmv1-permitted`）
    - `hosts allow = $SMB_HOSTS_ALLOW`、`hosts deny = 0.0.0.0/0`
-   - 分享 `$SMB_SHARE`，路徑 `/recordings`：不可瀏覽、不允許 guest、`valid users`/`force user`、檔案 0664、資料夾 0775
+   - 分享 `$SMB_SHARE`，路徑 `$RECORDINGS_DIR`（預設 `/recordings`）：不可瀏覽、不允許 guest、`valid users`/`force user`、檔案 0664、資料夾 0775
 4. `smbpasswd -s -a` 設定密碼（從 stdin 傳入，不會出現在命令列）。
-5. 只對 `/recordings` 最上層執行 `chown PUID:PGID`、`chmod 0775`，不遞迴：上萬個舊檔每次啟動都 chown 太慢，而且舊檔本來就是 1001。
+5. 只對 `$RECORDINGS_DIR` 最上層執行 `chown PUID:PGID`、`chmod 0775`，不遞迴：上萬個舊檔每次啟動都 chown 太慢，而且舊檔本來就是 1001。
 6. `testparm` 驗證設定。
 
 ## 影片服務（`app/`）
@@ -173,6 +202,12 @@
 - 和正式部署一樣接 macvlan + bridge。macvlan 用 `external` 加入現有的網路（預設 `xiaomi-samba_lan_macvlan`，可用 `NETTEST_MACVLAN` 改），IP 由 `NETTEST_IP` 指定（必填），所以不會動到那個堆疊本身；`up`／`down` 都要帶 `NETTEST_IP`。
 - `NETTEST_BIND=0.0.0.0` 時 port 發布到主機所有介面，用來重現區網連「主機 IP:port」失敗；預設 `127.0.0.1` 是正式設定。SMB 關閉。
 - 實測結果：容器路由表是 `default via 172.x（bridge）`、`192.168.50.0/24 dev eth0（macvlan）`。區網連主機 IP:port 逾時，網卡計數顯示請求從 bridge 進（eth1 收 +3）、回覆從 macvlan 出（eth0 送 +4、eth1 送 0）；直接連 macvlan IP:8080 和主機 127.0.0.1 都是 200。
+
+### dperson 相容模式測試堆疊（`test/compose.compat.yaml`）
+
+- 容器 `xiaomi-nvr-compat`，`hostname: XIAOMI-NAS`，`command:` 和正式 xiaomi-samba 堆疊相同（`-n -S -p -g ... -u ... -s "Xiaomi_Backup;/storage;yes;no;no;xiaomi_cam"`），密碼來自 `test/.env` 的 `SMB_PASS`。
+- 不用 macvlan：SMB 發布到主機 `2445`/`2139`，網頁 `127.0.0.1:8094`；`hosts allow` 多放 `172.16.0.0/12`（經 bridge 進來的來源是 docker 閘道）。錄影 `test/work/storage` → `/storage`。
+- `test/work/` 是容器建立的（root 擁有），放假錄影要用容器複製，例如 `docker run --rm -v $PWD/work:/w --entrypoint sh <映像> -c 'cp -a /w/recordings/xiaomi_camera_videos /w/storage/'`。
 
 ### 前端時間測試（`test/web-time.test.js`）
 

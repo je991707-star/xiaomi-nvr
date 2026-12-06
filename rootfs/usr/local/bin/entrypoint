@@ -1,0 +1,142 @@
+#!/bin/sh
+# 容器入口。有參數 → dperson/samba 相容模式：解析 -n -S -p -r -g -u -s，產生 smb.conf；
+# 沒有參數 → 用 SMB_* 環境變數（由 init-smb 產生設定）。最後交給 s6-overlay 的 /init。
+# /init 會把 CMD 當成主程式執行，所以 dperson 的參數不能直接傳給它，這裡解析完就不帶參數 exec /init。
+set -eu
+C=/etc/xiaomi-nvr # 相容模式產生的檔案；每次啟動重寫
+rm -rf "$C"
+mkdir -p "$C"
+chmod 700 "$C"
+
+# dperson 的 USERID / GROUPID 等同 PUID / PGID
+export PUID="${PUID:-${USERID:-1001}}"
+export PGID="${PGID:-${GROUPID:-1001}}"
+
+if [ $# -eq 0 ]; then
+  export RECORDINGS_DIR="${RECORDINGS_DIR:-/recordings}"
+  echo "entrypoint: 環境變數模式（SMB_*），錄影 $RECORDINGS_DIR，檔案擁有者 $PUID:$PGID"
+  exec /init
+fi
+
+warn() { echo "entrypoint: 警告：$*" >&2; }
+nl='
+'
+nmbd=no smb1=no perms=no recycle=yes globals="" users="" shares=""
+while getopts ":c:G:g:hi:I:nprSs:u:Ww:" opt; do
+  case $opt in
+    n) nmbd=yes ;;
+    S) smb1=yes ;;
+    p) perms=yes ;;
+    r) recycle=no ;;
+    g) globals="$globals$OPTARG$nl" ;;
+    u) users="$users$OPTARG$nl" ;;
+    s) shares="$shares$OPTARG$nl" ;;
+    c | G | i | I | w) warn "不支援 -$opt \"$OPTARG\"，略過" ;;
+    h | W) warn "不支援 -$opt，略過" ;;
+    :) warn "-$OPTARG 少了參數，略過" ;;
+    *) warn "不認得的參數 -$OPTARG，略過" ;;
+  esac
+done
+shift $((OPTIND - 1))
+[ $# -eq 0 ] || warn "多出來的參數，略過：$*"
+[ -z "${SMB_USER:-}${SMB_PASS:-}${SMB_SHARE:-}" ] || echo "entrypoint: 同時有 SMB_* 環境變數和 dperson 參數，以參數為準"
+
+yesno() { # yesno 值 預設 欄位名稱
+  case $1 in
+    yes | no) echo "$1" ;;
+    "") echo "$2" ;;
+    *) warn "$3 應為 yes/no，得到「$1」，改用 $2" && echo "$2" ;;
+  esac
+}
+
+set -f # 下面用 IFS=';' 切欄位，不要展開萬用字元
+echo "entrypoint: dperson 相容模式"
+
+# -u "帳號;密碼[;UID;群組;GID]" → 交給 init-smb 建帳號（欄位用 \037 分隔；檔案只有 root 讀得到，用完就刪）
+: > "$C/users"
+chmod 600 "$C/users"
+printf '%s' "$users" | while IFS= read -r u; do
+  [ -n "$u" ] || continue
+  IFS=';'
+  set -- $u
+  unset IFS
+  [ -n "${1:-}" ] && [ -n "${2:-}" ] || { warn "-u 格式應為「帳號;密碼[;UID;群組;GID]」，略過一筆"; continue; }
+  printf '%s\037%s\037%s\037%s\037%s\n' "$1" "$2" "${3:-}" "${4:-}" "${5:-}" >> "$C/users"
+  echo "  使用者 $1（密碼 ***${3:+，UID $3}${4:+，群組 $4}${5:+，GID $5}）"
+done
+
+# -s "名稱;路徑;browse;readonly;guest;users"：yes/no 和預設值照 dperson（都是 yes、users=all）
+: > "$C/shares.conf"
+: > "$C/paths"
+printf '%s' "$shares" | while IFS= read -r s; do
+  [ -n "$s" ] || continue
+  IFS=';'
+  set -- $s
+  unset IFS
+  [ -n "${1:-}" ] && [ -n "${2:-}" ] || { warn "-s 格式應為「名稱;路徑;browse;readonly;guest;users」，略過一筆"; continue; }
+  name=$1 path=$2
+  browse=$(yesno "${3:-}" yes browse) ro=$(yesno "${4:-}" yes readonly) guest=$(yesno "${5:-}" yes guest)
+  who=${6:-all}
+  [ -z "${7:-}${8:-}${9:-}" ] || warn "分享 [$name] 的 admins／writelist／comment 欄位不支援，略過"
+  {
+    echo
+    echo "[$name]"
+    echo "   path = $path"
+    echo "   browsable = $browse"
+    echo "   read only = $ro"
+    echo "   guest ok = $guest"
+    echo "   veto files = /.apdisk/.DS_Store/.TemporaryItems/.Trashes/desktop.ini/ehthumbs.db/Network Trash Folder/Temporary Items/Thumbs.db/"
+    echo "   delete veto files = yes"
+    [ "$who" = all ] || echo "   valid users = $(echo "$who" | tr ',' ' ')"
+  } >> "$C/shares.conf"
+  echo "$path" >> "$C/paths"
+  echo "  分享 [$name] $path（browse=$browse readonly=$ro guest=$guest users=$who）"
+done
+set +f
+
+[ -s "$C/users" ] || warn "沒有 -u 使用者"
+[ -s "$C/paths" ] || warn "沒有 -s 分享"
+echo "$nmbd" > "$C/nmbd"
+[ "$perms" = yes ] && cp "$C/paths" "$C/fix-perms"
+
+# [global]：照 dperson 的預設（force user/group 讓檔案擁有者固定是 PUID:PGID），-g 的設定放最後，可以覆蓋前面的
+{
+  echo "[global]"
+  echo "   workgroup = MYGROUP"
+  echo "   netbios name = $(hostname | cut -c1-15)"
+  echo "   server string = xiaomi-nvr"
+  echo "   server role = standalone server"
+  echo "   map to guest = bad user"
+  echo "   log level = 1"
+  echo "   load printers = no"
+  echo "   printing = bsd"
+  echo "   printcap name = /dev/null"
+  echo "   disable spoolss = yes"
+  echo "   create mask = 0664"
+  echo "   force create mode = 0664"
+  echo "   directory mask = 0775"
+  echo "   force directory mode = 0775"
+  echo "   force user = @FORCE_USER@"
+  echo "   force group = @FORCE_GROUP@"
+  if [ "$recycle" = yes ]; then
+    echo "   vfs objects = recycle"
+    echo "   recycle:keeptree = yes"
+    echo "   recycle:maxsize = 0"
+    echo "   recycle:repository = .deleted"
+    echo "   recycle:versions = yes"
+  fi
+  if [ "$smb1" = yes ]; then echo "   server min protocol = NT1"; else echo "   server min protocol = SMB2_10"; fi
+  printf '%s' "$globals" | while IFS= read -r g; do [ -z "$g" ] || echo "   $g"; done
+  cat "$C/shares.conf"
+} > "$C/smb.conf"
+rm "$C/shares.conf"
+
+proto=SMB2_10
+[ "$smb1" = yes ] && proto=NT1
+echo "  workgroup MYGROUP，netbios $(hostname | cut -c1-15)，最低協定 $proto，nmbd $nmbd，-p $perms，回收站 $recycle"
+printf '%s' "$globals" | while IFS= read -r g; do [ -z "$g" ] || echo "  global：$g"; done
+
+export RECORDINGS_DIR="${RECORDINGS_DIR:-$(head -n1 "$C/paths" 2>/dev/null || true)}"
+export RECORDINGS_DIR="${RECORDINGS_DIR:-/recordings}"
+echo "  錄影資料夾 $RECORDINGS_DIR（影片在 $RECORDINGS_DIR/xiaomi_camera_videos），檔案擁有者 $PUID:$PGID"
+exec /init
