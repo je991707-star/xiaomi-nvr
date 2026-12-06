@@ -35,6 +35,16 @@ jobs:
             TZ=$tz node --test test/web-time.test.js
           done
 
+      # secret 貼上時常多帶換行或空白；metadata-action 會把換行當成兩個映像名稱，所以先去掉
+      - name: 映像名稱
+        id: image
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          user=$(printf '%s' "$DOCKERHUB_USERNAME" | tr -d '[:space:]')
+          echo "user=$user" >> "$GITHUB_OUTPUT"
+          echo "name=${user:-local}/xiaomi-nvr" >> "$GITHUB_OUTPUT"
+
       - uses: docker/setup-qemu-action@v4
         if: contains(env.PLATFORMS, 'arm64')
 
@@ -43,13 +53,13 @@ jobs:
       - uses: docker/login-action@v4
         if: github.event_name != 'pull_request'
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          username: ${{ steps.image.outputs.user }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - id: meta
         uses: docker/metadata-action@v6
         with:
-          images: ${{ secrets.DOCKERHUB_USERNAME || 'local' }}/xiaomi-nvr
+          images: ${{ steps.image.outputs.name }}
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=semver,pattern={{version}}
@@ -71,8 +81,8 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         continue-on-error: true
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          username: ${{ steps.image.outputs.user }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-          repository: ${{ secrets.DOCKERHUB_USERNAME }}/xiaomi-nvr
+          repository: ${{ steps.image.outputs.name }}
           short-description: 小米舊款攝影機的 SMB1 錄影分享 + 網頁回放（相容 dperson/samba 參數）
           readme-filepath: ./DOCKERHUB.md

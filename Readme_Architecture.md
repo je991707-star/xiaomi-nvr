@@ -67,8 +67,8 @@
 ## `.github/workflows/docker.yml`
 
 - 觸發：push 到 `main` → 推 `latest`；push `v*` tag → 推版本號（`v1.1.0` → `1.1.0`、`1.1`）與 `latest`（metadata-action 的 `latest=auto`）；pull request 只建置不推送、不登入；也可以手動執行。
-- 映像名稱 `${{ secrets.DOCKERHUB_USERNAME }}/xiaomi-nvr`，不寫死帳號；pull request 拿不到 secrets 時用 `local/xiaomi-nvr` 當名稱（只建置）。
-- 步驟：checkout → 前端時間測試（`test/web-time.test.js`，系統時區 Asia/Tokyo、America/Los_Angeles、UTC 各一次）→ buildx → 登入 → metadata → build-push（`cache-from/to: type=gha`，`mode=max`）→ 同步 Docker Hub 說明頁。Go 的單元測試在 Dockerfile 裡跑，失敗整個 job 就失敗、不會推送。
+- 映像名稱 `<DOCKERHUB_USERNAME>/xiaomi-nvr`，不寫死帳號。「映像名稱」步驟先用 `tr -d '[:space:]'` 去掉 secret 裡的空白與換行（貼上時常多帶換行，metadata-action 會把換行當成兩個映像名稱，產生 `/xiaomi-nvr:latest` 這種無效 tag），登入、映像、說明頁都用處理過的值；pull request 拿不到 secrets 時用 `local/xiaomi-nvr` 當名稱（只建置）。
+- 步驟：checkout → 前端時間測試（`test/web-time.test.js`，系統時區 Asia/Tokyo、America/Los_Angeles、UTC 各一次）→ 映像名稱 → buildx → 登入 → metadata → build-push（`cache-from/to: type=gha`，`mode=max`）→ 同步 Docker Hub 說明頁。Go 的單元測試在 Dockerfile 裡跑，失敗整個 job 就失敗、不會推送。
 - 平台：`env.PLATFORMS` = repo 變數 `PLATFORMS`，沒設就是 `linux/amd64`。設成 `linux/amd64,linux/arm64` 時才執行 setup-qemu。
 - 說明頁：`peter-evans/dockerhub-description` 只在 push 到 `main` 時把 `DOCKERHUB.md` 與一行簡介同步上去。這個 action 要求 token 有 Read, Write, Delete 權限；只有 Read & Write 時會失敗，所以設 `continue-on-error`，不影響映像推送。
 - `concurrency` 同一個 ref 只留最新一次執行；`permissions: contents: read`。
