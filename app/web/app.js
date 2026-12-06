@@ -9,7 +9,6 @@ const S = {
 let span = clamp(Number(localStorage.getItem('nvr_span')) || 3600, 120, 86400); // 時間軸可見範圍（秒）
 
 function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
-const today = () => ymd(new Date());
 function msg(text) { $('msg').hidden = !text; $('msg').textContent = text || ''; }
 
 // ---------- real ↔ pos ----------
@@ -80,7 +79,9 @@ async function init() {
 async function loadCam(cam) {
   S.cam = cam;
   localStorage.setItem('nvr_cam', cam);
-  S.days = await api(`/api/cameras/${encodeURIComponent(cam)}/days`) || [];
+  const days = await api(`/api/cameras/${encodeURIComponent(cam)}/days`) || [];
+  if (S.cam !== cam) return; // 等待期間已切到別台
+  S.days = days;
   $('date').min = S.days[0] || '';
   $('date').max = S.days.at(-1) || '';
   await loadDay(S.days.includes(S.date) ? S.date : S.days.at(-1));
@@ -88,23 +89,25 @@ async function loadCam(cam) {
 
 async function loadDay(date, atReal) {
   if (!date) return;
+  const cam = S.cam;
   S.date = date;
   $('date').value = date;
   const i = S.days.indexOf(date);
   $('prevDay').disabled = !S.days.some(d => d < date);
   $('nextDay').disabled = !S.days.some(d => d > date);
-  const d = await api(`/api/cameras/${encodeURIComponent(S.cam)}/day/${date}`);
+  const d = await api(`/api/cameras/${encodeURIComponent(cam)}/day/${date}`);
+  if (S.date !== date || S.cam !== cam) return; // 等待期間已切到別天／別台，這次的結果作廢
   if (S.hls) { S.hls.destroy(); S.hls = null; }
   if (!d) { S.segs = []; msg(i < 0 ? '這天沒有錄影' : '讀取失敗'); draw(); return; }
   msg('');
   S.segs = d.segments;
-  S.dayStart = new Date(date + 'T00:00:00').getTime() / 1000; // 假設瀏覽器和 NAS 同時區
+  S.dayStart = dayStart(date); // NAS 時區的 00:00
   const last = S.segs.at(-1);
   const r = atReal ?? (date === today() ? last.start + last.dur - 60 : S.segs[0].start);
   startPlayer(realToPos(r));
 }
 
-function startPlayer(pos) {
+function startPlayer(pos, paused = false) {
   const src = `/hls/${encodeURIComponent(S.cam)}/${S.date}.m3u8${tq()}`;
   S.targetPos = pos;
   if (window.Hls && Hls.isSupported()) { // iOS 17.1+ 也走這裡（ManagedMediaSource）
@@ -115,6 +118,8 @@ function startPlayer(pos) {
       if (e.type === Hls.ErrorTypes.MEDIA_ERROR && !recovered) { recovered = true; h.recoverMediaError(); return; }
       msg(/codec|Codec|bufferAdd/.test(e.details) ? '這個瀏覽器不支援 H.265（HEVC），請改用 Chrome / Edge / Safari' : '播放錯誤：' + e.details);
     });
+    // hls.js 重抓到的今天清單段數和手上的不同 → 馬上更新片段（可能是補傳了較早的檔）
+    h.on(Hls.Events.LEVEL_UPDATED, (_, e) => { if (e.details.live && e.details.fragments.length !== S.segs.length) refreshToday(); });
     h.loadSource(src);
     h.attachMedia(video);
     S.hls = h;
@@ -126,7 +131,7 @@ function startPlayer(pos) {
     return;
   }
   video.addEventListener('canplay', () => { if (!seekBusy) S.targetPos = null; }, { once: true });
-  video.play().catch(() => {});
+  if (!paused) video.play().catch(() => {});
   draw();
 }
 
@@ -136,11 +141,23 @@ function checkHevc() {
 }
 
 // 今天的播放清單持續增加：定期更新片段（hls.js 自己會重抓播放清單）
-setInterval(async () => {
-  if (S.date !== today() || document.hidden) return;
-  const d = await api(`/api/cameras/${encodeURIComponent(S.cam)}/day/${S.date}`).catch(() => null);
-  if (d) { S.segs = d.segments; draw(); }
-}, 60000);
+async function refreshToday() {
+  const cam = S.cam, date = S.date;
+  if (date !== today() || !S.segs.length) return;
+  const d = await api(`/api/cameras/${encodeURIComponent(cam)}/day/${date}`).catch(() => null);
+  if (!d || S.cam !== cam || S.date !== date) return;
+  applySegments(d.segments);
+}
+setInterval(() => { if (!document.hidden) refreshToday(); }, 60000);
+
+// 只在尾端新增 → 直接換掉；攝影機補傳了較早的檔 → 後面每段的播放位置都變了，
+// 重新載入播放清單，停在同一個真實時間（維持暫停狀態）
+function applySegments(segs) {
+  if (appendOnly(S.segs, segs)) { S.segs = segs; draw(); return; }
+  const r = nowReal(), paused = video.paused;
+  S.segs = segs;
+  startPlayer(realToPos(r), paused);
+}
 
 // 過去的某天播完，接著播下一個有錄影的日期
 video.addEventListener('ended', () => {
@@ -194,7 +211,7 @@ function draw() {
   ctx.fillStyle = '#e33'; // 中央紅線
   ctx.fillRect(Math.round(w / 2) - 1, 0, 2, h);
 
-  $('clock').textContent = S.segs.length ? `${ymd(new Date(c * 1000))} ${hms(c)}` : '';
+  $('clock').textContent = S.segs.length ? `${ymd(c)} ${hms(c)}` : '';
 }
 
 function setSpan(v) {
@@ -285,8 +302,8 @@ document.addEventListener('keyup', e => { if (e.key === ' ' && e.target.tagName 
 // ---------- 匯出 ----------
 function fmtMark(t) {
   if (t === null) return '--:--:--';
-  const d = new Date(t * 1000);
-  return (ymd(d) === S.date ? '' : `${pad(d.getMonth() + 1)}/${pad(d.getDate())} `) + hms(t);
+  const day = ymd(t);
+  return (day === S.date ? '' : day.slice(5).replace('-', '/') + ' ') + hms(t);
 }
 function updateExport() {
   $('inTime').textContent = fmtMark(S.inT);
@@ -301,7 +318,7 @@ function updateExport() {
   if (why) a.removeAttribute('href');
   else {
     a.href = `/api/export?cam=${encodeURIComponent(S.cam)}&start=${S.inT}&end=${S.outT}${tq('&')}`;
-    a.download = `${S.cam}_${ymd(new Date(S.inT * 1000)).replaceAll('-', '')}-${hms(S.inT).replaceAll(':', '')}.mp4`;
+    a.setAttribute('download', ''); // 檔名用伺服器給的（攝影機名稱，支援中文）
   }
   draw();
 }

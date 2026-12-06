@@ -66,7 +66,7 @@
 ## 影片服務（`app/`）
 
 固定路徑：錄影根目錄 `/recordings/xiaomi_camera_videos`、快取 `/data/index.json`、匯出暫存 `/data/tmp`（啟動時清空）。
-讀取的環境變數：`TOKEN`、`CAMERA_NAMES`、`RESCAN_INTERVAL`（最少 10s）、`EXPORT_MAX_MINUTES`、`SMB_ENABLED`、`SMB_SHARE`、`LISTEN`（預設 `:8080`）。時區用 `TZ`。
+讀取的環境變數：`TOKEN`、`CAMERA_NAMES`、`RESCAN_INTERVAL`（最少 10s）、`EXPORT_MAX_MINUTES`、`SEG_CONCURRENCY`（預設 4）、`SMB_ENABLED`、`SMB_SHARE`、`LISTEN`（預設 `:8080`）。時區用 `TZ`。
 
 ### `index.go`：索引
 
@@ -88,15 +88,20 @@
   - `-output_ts_offset off`、`-muxdelay 0 -muxpreload 0`：讓整天的時間戳從 0 開始、連續不斷。
   - AAC 編碼器開頭會補 1024 個 sample（64ms），所以加 `atrim=end=dur-0.064,asetpts=PTS+0.064/TB`，讓每段音軌剛好落在 `[off, off+dur]`。不加的話，每段音軌會和上一段重疊 64ms，第一段還會出現負時間戳。
   - 用 request context 執行，客戶端取消請求（例如快轉到別處）時，ffmpeg 會被終止。
+  - 同時最多 `SEG_CONCURRENCY` 個 ffmpeg（`segSem`）。排隊時用 `acquire(r.Context(), …)`，客戶端在排隊中取消就直接放棄、不會再跑。實測 8 個慢速下載同時進來，最多 4 個 ffmpeg；客戶端全部斷線後剩 0 個。
 - `GET /api/export?cam=&start=&end=`（unix 秒）：
   - 用 concat demuxer 加每檔的 `inpoint`/`outpoint`（以影片長度為準），`-c copy`。
   - 用 `-f mov -brand mp42` 輸出 `.mp4`，和攝影機原檔同一種結構，音軌保留原始 A-law，完全無損。
   - 起點會落在前一個關鍵幀；中間的空檔會被直接接起來。
-  - 同一時間只做一個匯出，再有請求回 429。暫存檔做完就刪。
+  - 匯出結果以 `cam|start|end` 為 key 放在 `exports`，保留 `exportTTL`（10 分鐘）。同一範圍的第二條連線、Range 請求（下載管理員續傳／多連線）都等同一個工作、讀同一個暫存檔，不會重跑 ffmpeg；`http.ServeContent` 處理 Range 與 If-Range（修改時間用工作建立的時間）。
+  - 不同範圍同時只跑一個（`exportSem`），再有其他範圍的請求回 429。
+  - ffmpeg 不綁請求的 context（30 分鐘逾時）：第一個請求斷線時，等同一範圍的其他請求仍拿得到結果。失敗的工作不保留，下次重跑。過期時從 map 移除並刪檔；正在下載的連線已經開檔，在 Linux 上刪除不影響它讀完。
+  - `runExport` 是可替換的函式欄位（正式是 `ffmpegExport`），單元測試用假的匯出驗證暫存、429、Range、過期。
+  - 下載檔名：`Content-Disposition` 同時給 `filename="<攝影機ID>_<時間>.mp4"`（ASCII）和 `filename*=UTF-8''<編碼後的顯示名稱>_<時間>.mp4`（RFC 5987，`CAMERA_NAMES` 的中文名稱）。檔名裡的 `/\:*?"<>|` 和控制字元換成 `_`。
 
 ### `main.go`：路由與驗證
 
-- `GET /api/health`：`{ok, segments, lastScan, auth, exportMaxMinutes}`，網頁用 `auth` 判斷要不要登入、用 `exportMaxMinutes` 先檢查匯出長度。
+- `GET /api/health`：`{ok, segments, lastScan, auth, exportMaxMinutes, tz}`，網頁用 `auth` 判斷要不要登入、用 `exportMaxMinutes` 先檢查匯出長度、用 `tz` 顯示時間。`tz` 取 `time.Local` 的名稱（`TZ=Asia/Taipei` 時就是 `Asia/Taipei`），沒有名稱時用環境變數 `TZ`，再沒有就是 `UTC`。
 
 - 只有 `GET /`（靜態網頁）和 `GET /api/health` 不需要驗證，其他都要 `Authorization: Bearer <TOKEN>` 或 `?t=<TOKEN>`，用 constant-time 比對。`TOKEN` 留空就全部開放，log 會出現警告。
 - `GET /api/cameras`：每台的 `id`、`name`（來自 `CAMERA_NAMES`）、`segments`、`bytes`、`lastWrite`、`firstDay`、`lastDay`。
@@ -111,7 +116,7 @@
 |---|---|
 | `index.html`、`app.js` | 回放頁（首頁） |
 | `status.html`、`status.js` | 狀態頁 |
-| `common.js` | 兩頁共用：登入框（由 JS 插入 `<dialog>`）、`api()`、`health()`、時間格式 |
+| `common.js` | 兩頁共用：登入框（由 JS 插入 `<dialog>`）、`api()`、`health()`、時間函式（NAS 時區）、`appendOnly()` |
 | `style.css` | 兩頁共用的樣式，狀態頁用 `body.status` |
 | `manifest.json`、`icon-180/192/512.png` | PWA |
 
@@ -119,12 +124,15 @@
 
 - 兩種時間：`real` 是真實 unix 秒，`pos` 是播放清單位置（`video.currentTime`，空檔已壓縮）。`realToPos`／`posToReal` 用 `/api/cameras/{id}/day/{date}` 的 `start`/`off` 做二分搜尋換算。真實時間落在空檔時，往後跳到下一段開頭；`back` 模式則退到上一段結尾。
 - 播放：hls.js（`Hls.isSupported()`，iOS 17.1 以上靠 ManagedMediaSource 也走這條），`startPosition` 指定起點。沒有 MSE 才退回原生 HLS，但原生 HLS 不支援 TS 裡的 HEVC，只是最後手段。啟動時用 `isTypeSupported('hvc1…')` 檢查，不支援就提示改用 Chrome／Edge／Safari。
-- 起點：今天從最後一段結尾前 60 秒開始，過去的日期從第一段開始。過去的日期播完會接著播下一個有錄影的日期。今天每 60 秒重抓片段資料（hls.js 自己會重抓 EVENT 播放清單）。
+- 時區：所有時間顯示與「當天 00:00」都用 NAS 的時區（`/api/health` 的 `tz`），不依賴瀏覽器時區。`common.js` 用 `Intl.DateTimeFormat(…, {timeZone, hourCycle: 'h23'}).formatToParts` 實作 `ymd(t)`、`hms(t)`（參數都是 unix 秒）、`today()`；`dayStart(date)` 先猜 UTC 午夜，再扣掉那個時刻的時區偏移（算兩次，日光節約切換當天也對）。不認得的時區名稱退回瀏覽器時區。
+- 起點：今天從最後一段結尾前 60 秒開始，過去的日期從第一段開始。過去的日期播完會接著播下一個有錄影的日期。
+- 快速切換：`loadCam`、`loadDay` 先記下這次的攝影機與日期，每個 `await` 之後檢查 `S.cam`／`S.date` 有沒有變，變了就丟掉這次的結果，不會載錯天。`refreshToday` 也一樣。
+- 今天的片段：每 60 秒（分頁在背景時不做），或 hls.js 重抓到的 EVENT 清單段數和手上的不同時（`LEVEL_UPDATED`），呼叫 `refreshToday`。`appendOnly(舊, 新)` 檢查是否只在尾端新增（前面每段的 `start`、`off` 都沒變）：是就直接換掉；不是（攝影機斷線後補傳了較早的檔，後面每段的播放位置都變了）就記下目前的真實時間與暫停狀態，用新的片段重新載入播放清單，停在同一個真實時間。
 - 快轉佇列：`seekPos` 只記下最新目標，`runSeek` 一次只設一個 `currentTime`，等 `seeked` 後才處理下一個；中間的目標都會被丟掉。等待期間時間軸與時鐘先顯示目標（`targetPos`）。±10 秒／±1 分鐘用播放位置計算，空檔不算時間，連按會累加在目標上。
-- 時間軸（Canvas）：紅線固定在中間；拖曳時只移動畫面，放開才跳過去；沒移動超過 4px 算點一下，直接跳到點的時間；滾輪或雙指縮放 2 分鐘～24 小時，範圍存在 localStorage。刻度間距都整除 86400，所以會對齊本地午夜（假設瀏覽器和 NAS 同時區）。
+- 時間軸（Canvas）：紅線固定在中間；拖曳時只移動畫面，放開才跳過去；沒移動超過 4px 算點一下，直接跳到點的時間；滾輪或雙指縮放 2 分鐘～24 小時，範圍存在 localStorage。刻度間距都整除 86400，所以會對齊 NAS 時區的午夜（`S.dayStart = dayStart(date)`）。shortcut: 日光節約切換當天之後的刻度會偏一小時，NAS 用沒有日光節約的時區（Asia/Taipei）不受影響。
 - 控制：±10 秒、±1 分鐘、播放／暫停、1x/2x/4x/8x、靜音（自動播放規定必須先靜音）、全螢幕（`#player` 用 `requestFullscreen`，iPhone 用 `video.webkitEnterFullscreen`）。
 - 鍵盤：空白鍵、←/→、Shift+←/→、1~4 倍速、F 全螢幕。焦點在輸入框或登入框時不處理；放開空白鍵時取消按鈕的預設動作，避免同時按到有焦點的按鈕。
-- 匯出：「設為起點／終點」取目前的真實時間，在時間軸上標成藍色範圍。檢查終點在起點之後、不超過 `exportMaxMinutes` 才啟用下載連結（`/api/export?...&t=`，帶 `download` 屬性）。
+- 匯出：「設為起點／終點」取目前的真實時間，在時間軸上標成藍色範圍。檢查終點在起點之後、不超過 `exportMaxMinutes` 才啟用下載連結（`/api/export?...&t=`，`download` 屬性留空，檔名用伺服器給的攝影機名稱）。
 - 登入（`common.js`）：`/api/health` 回 `auth: true` 且 localStorage 沒有密碼時，顯示 `<dialog>` 登入框；任何 API 回 401 也會重新顯示，並標示「密碼錯誤」。密碼存在 localStorage 的 `nvr_token`，API 用 Bearer，播放清單與匯出用 `?t=`（伺服器會把 `t` 附到每段網址）。Esc 不能關掉登入框。
 - localStorage：`nvr_token`、`nvr_cam`（上次選的攝影機）、`nvr_span`（時間軸範圍）。
 - 標頭右邊有「狀態」連結到狀態頁。
@@ -165,3 +173,9 @@
 - 和正式部署一樣接 macvlan + bridge。macvlan 用 `external` 加入現有的網路（預設 `xiaomi-samba_lan_macvlan`，可用 `NETTEST_MACVLAN` 改），IP 由 `NETTEST_IP` 指定（必填），所以不會動到那個堆疊本身；`up`／`down` 都要帶 `NETTEST_IP`。
 - `NETTEST_BIND=0.0.0.0` 時 port 發布到主機所有介面，用來重現區網連「主機 IP:port」失敗；預設 `127.0.0.1` 是正式設定。SMB 關閉。
 - 實測結果：容器路由表是 `default via 172.x（bridge）`、`192.168.50.0/24 dev eth0（macvlan）`。區網連主機 IP:port 逾時，網卡計數顯示請求從 bridge 進（eth1 收 +3）、回覆從 macvlan 出（eth0 送 +4、eth1 送 0）；直接連 macvlan IP:8080 和主機 127.0.0.1 都是 200。
+
+### 前端時間測試（`test/web-time.test.js`）
+
+- 用 `node:vm` 載入 `app/web/common.js`（給 `document`／`localStorage` 最小替身），檢查 NAS 時區 `Asia/Taipei` 下 `hms`、`ymd`、`dayStart`、午夜前後一秒，`America/New_York` 日光節約切換當天與隔天的 00:00，不認得的時區名稱，以及 `appendOnly`。
+- 要在不同的系統時區各跑一次：`TZ=Asia/Tokyo node --test test/web-time.test.js`。Windows 的 Node 不認 IANA 時區名稱（只有 `UTC` 有效），要在 Linux 上跑，例如 `docker run --rm -e TZ=Asia/Tokyo -v $PWD:/w -w /w node:22-alpine node --test test/web-time.test.js`。
+- 瀏覽器手動驗證：Chrome DevTools → 右上 ⋮ → More tools → Sensors → Location 選 Tokyo（或自訂 Timezone ID `Asia/Tokyo`），重新整理後頁面時間仍和 NAS 時間一致，和攝影機畫面上壓的時間差在檔名誤差（約 ±5 秒）以內。

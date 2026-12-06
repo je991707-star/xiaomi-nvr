@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/subtle"
 	"embed"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -31,17 +33,20 @@ type server struct {
 	token     string
 	names     map[string]string
 	exportMax time.Duration
-	exportSem chan struct{}
+	exportSem chan struct{} // 同時只跑一個匯出
+	exportTTL time.Duration // 匯出結果保留多久（同一範圍的 Range／多連線下載直接讀）
+	exportMu  sync.Mutex
+	exports   map[string]*exportJob // key: cam|start|end
+	runExport func(ctx context.Context, list, out string) error
+	segSem    chan struct{} // /seg 同時執行的 ffmpeg 數量上限
 	tmpDir    string
 }
 
 func main() {
 	log.SetFlags(0)
 	rescan := envDuration("RESCAN_INTERVAL", 2*time.Minute)
-	exportMin, err := strconv.Atoi(env("EXPORT_MAX_MINUTES", "180"))
-	if err != nil || exportMin <= 0 {
-		log.Fatalf("EXPORT_MAX_MINUTES 必須是正整數")
-	}
+	exportMin := envPositiveInt("EXPORT_MAX_MINUTES", 180)
+	segMax := envPositiveInt("SEG_CONCURRENCY", 4)
 	tmp := filepath.Join(dataDir, "tmp")
 	os.RemoveAll(tmp) // 上次沒清掉的匯出暫存
 	if err := os.MkdirAll(tmp, 0755); err != nil {
@@ -53,6 +58,10 @@ func main() {
 		names:     parseNames(os.Getenv("CAMERA_NAMES")),
 		exportMax: time.Duration(exportMin) * time.Minute,
 		exportSem: make(chan struct{}, 1),
+		exportTTL: 10 * time.Minute,
+		exports:   map[string]*exportJob{},
+		runExport: ffmpegExport,
+		segSem:    make(chan struct{}, segMax),
 		tmpDir:    tmp,
 	}
 	if s.token == "" {
@@ -68,7 +77,7 @@ func main() {
 	}()
 
 	addr := env("LISTEN", ":8080")
-	log.Printf("影片服務啟動 %s，時區 %s，掃描間隔 %v", addr, time.Local, rescan)
+	log.Printf("影片服務啟動 %s，時區 %s，掃描間隔 %v，片段轉封裝上限 %d", addr, tzName(), rescan, segMax)
 	log.Fatal(http.ListenAndServe(addr, s.routes()))
 }
 
@@ -114,7 +123,7 @@ func (s *server) health(w http.ResponseWriter, r *http.Request) {
 	}
 	s.idx.mu.RUnlock()
 	writeJSON(w, map[string]any{"ok": true, "segments": n, "lastScan": unixOrZero(last), "auth": s.token != "",
-		"exportMaxMinutes": int(s.exportMax.Minutes())})
+		"exportMaxMinutes": int(s.exportMax.Minutes()), "tz": tzName()})
 }
 
 func (s *server) cameras(w http.ResponseWriter, r *http.Request) {
@@ -210,6 +219,29 @@ func env(k, def string) string {
 		return v
 	}
 	return def
+}
+
+func envPositiveInt(k string, def int) int {
+	v := os.Getenv(k)
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		log.Fatalf("%s=%q 必須是正整數", k, v)
+	}
+	return n
+}
+
+// 切「一天」用的時區名稱，給前端用 Intl.DateTimeFormat 顯示（不依賴瀏覽器時區）
+func tzName() string {
+	if n := time.Local.String(); n != "" && n != "Local" {
+		return n
+	}
+	if tz := os.Getenv("TZ"); tz != "" {
+		return tz
+	}
+	return "UTC"
 }
 
 func envDuration(k string, def time.Duration) time.Duration {

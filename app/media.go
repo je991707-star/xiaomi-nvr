@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log"
 	"math"
@@ -86,6 +88,10 @@ func (s *server) segment(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "off 參數錯誤", http.StatusBadRequest)
 		return
 	}
+	if !acquire(r.Context(), s.segSem) { // 排隊中客戶端取消（例如快轉到別處）就不跑了
+		return
+	}
+	defer func() { <-s.segSem }()
 	cmd := exec.CommandContext(r.Context(), "ffmpeg", "-nostdin", "-v", "error",
 		"-i", seg.Path, "-t", ff(seg.Dur),
 		"-map", "0:v:0", "-map", "0:a:0?",
@@ -110,11 +116,30 @@ func (s *server) segment(w http.ResponseWriter, r *http.Request) {
 
 const aacPriming = 1024.0 / 16000
 
+// 取得一個名額；ctx 先結束就放棄
+func acquire(ctx context.Context, sem chan struct{}) bool {
+	select {
+	case sem <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
 func ff(v float64) string { return strconv.FormatFloat(v, 'f', 6, 64) }
 
-// 無損合併匯出：concat demuxer + inpoint/outpoint，-c copy。
-// 輸出檔名用 .mp4，音軌維持原始 A-law。
+type exportJob struct {
+	path string
+	at   time.Time
+	done chan struct{} // 關閉後 err 才可讀
+	err  error
+}
+
+var errExportBusy = errors.New("已有匯出在進行")
+
+// 無損合併匯出：concat demuxer + inpoint/outpoint，-c copy。輸出檔名用 .mp4，音軌維持原始 A-law。
 // 起點會落在 inpoint 前一個關鍵幀（小米約每 4 秒一個）；中間的空檔會被直接接起來。
+// 結果以「cam|start|end」為 key 保留 exportTTL：同一範圍的 Range 請求、多連線下載直接讀暫存檔。
 func (s *server) export(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	cam := q.Get("cam")
@@ -133,44 +158,112 @@ func (s *server) export(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "這段時間沒有錄影", http.StatusNotFound)
 		return
 	}
+	job, err := s.exportJob(fmt.Sprintf("%s|%d|%d", cam, start, end), segs, start, end)
+	if err != nil {
+		http.Error(w, "已有其他範圍的匯出在進行，請稍後再試", http.StatusTooManyRequests)
+		return
+	}
 	select {
-	case s.exportSem <- struct{}{}:
-		defer func() { <-s.exportSem }()
-	default:
-		http.Error(w, "已有匯出在進行，請稍後再試", http.StatusTooManyRequests)
+	case <-job.done:
+	case <-r.Context().Done():
 		return
 	}
-
-	id := randHex()
-	list := filepath.Join(s.tmpDir, id+".txt")
-	out := filepath.Join(s.tmpDir, id+".mp4")
-	defer os.Remove(list)
-	defer os.Remove(out)
-	if err := os.WriteFile(list, []byte(concatList(segs, start, end)), 0600); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	if job.err != nil {
+		http.Error(w, "匯出失敗", http.StatusInternalServerError)
 		return
 	}
-	cmd := exec.CommandContext(r.Context(), "ffmpeg", "-nostdin", "-v", "error",
-		"-f", "concat", "-safe", "0", "-i", list,
-		"-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-movflags", "+faststart",
-		// ffmpeg 的 mp4 封裝器不收 A-law；改用 mov 封裝器、mp42 品牌，和攝影機原檔同一種結構
-		"-f", "mov", "-brand", "mp42", "-y", out)
-	if b, err := cmd.CombinedOutput(); err != nil {
-		if r.Context().Err() == nil {
-			log.Printf("export: %v %s", err, b)
-			http.Error(w, "匯出失敗", http.StatusInternalServerError)
-		}
-		return
-	}
-	f, err := os.Open(out)
+	f, err := os.Open(job.path)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	defer f.Close()
-	name := fmt.Sprintf("%s_%s.mp4", cam, time.Unix(start, 0).Format("20060102-150405"))
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, name))
-	http.ServeContent(w, r, name, time.Now(), f)
+	ts := time.Unix(start, 0).Format("20060102-150405")
+	display := cam
+	if n := s.names[cam]; n != "" {
+		display = n
+	}
+	w.Header().Set("Content-Disposition", contentDisposition(cam+"_"+ts+".mp4", safeFilename(display)+"_"+ts+".mp4"))
+	w.Header().Set("Content-Type", "video/mp4")
+	http.ServeContent(w, r, "", job.at, f) // 處理 Range / If-Range
+}
+
+// 同一範圍共用一個工作；不同範圍同時只跑一個（再有就 errExportBusy）。
+// ffmpeg 不綁請求的 context：第一個請求斷線時，其他等同一範圍的請求仍拿得到結果。
+func (s *server) exportJob(key string, segs []Seg, start, end int64) (*exportJob, error) {
+	s.exportMu.Lock()
+	defer s.exportMu.Unlock()
+	if j := s.exports[key]; j != nil {
+		return j, nil
+	}
+	select {
+	case s.exportSem <- struct{}{}:
+	default:
+		return nil, errExportBusy
+	}
+	j := &exportJob{path: filepath.Join(s.tmpDir, randHex()+".mp4"), at: time.Now(), done: make(chan struct{})}
+	s.exports[key] = j
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		j.err = s.runExport(ctx, concatList(segs, start, end), j.path)
+		cancel()
+		<-s.exportSem
+		close(j.done)
+		ttl := s.exportTTL
+		if j.err != nil {
+			ttl = 0 // 失敗的不留，下次重跑
+		}
+		time.AfterFunc(ttl, func() {
+			s.exportMu.Lock()
+			if s.exports[key] == j {
+				delete(s.exports, key)
+			}
+			s.exportMu.Unlock()
+			os.Remove(j.path) // 正在下載的連線已開檔，Linux 上刪除不影響它讀完
+		})
+	}()
+	return j, nil
+}
+
+func ffmpegExport(ctx context.Context, list, out string) error {
+	lf := out + ".txt"
+	if err := os.WriteFile(lf, []byte(list), 0600); err != nil {
+		return err
+	}
+	defer os.Remove(lf)
+	cmd := exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-v", "error",
+		"-f", "concat", "-safe", "0", "-i", lf,
+		"-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-movflags", "+faststart",
+		// ffmpeg 的 mp4 封裝器不收 A-law；改用 mov 封裝器、mp42 品牌，和攝影機原檔同一種結構
+		"-f", "mov", "-brand", "mp42", "-y", out)
+	if b, err := cmd.CombinedOutput(); err != nil {
+		log.Printf("export: %v %s", err, b)
+		return err
+	}
+	return nil
+}
+
+// 檔名不能有的字元換成 _
+func safeFilename(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || strings.ContainsRune(`/\:*?"<>|`, r) {
+			return '_'
+		}
+		return r
+	}, s)
+}
+
+// RFC 6266：filename 給只認 ASCII 的客戶端，filename* 用 RFC 5987 編碼 UTF-8（中文攝影機名稱）
+func contentDisposition(ascii, name string) string {
+	var b strings.Builder
+	for _, c := range []byte(name) {
+		if c < 0x80 && (c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("!#$&+-.^_`|~", c) >= 0) {
+			b.WriteByte(c)
+		} else {
+			fmt.Fprintf(&b, "%%%02X", c)
+		}
+	}
+	return fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, safeFilename(ascii), b.String())
 }
 
 func concatList(segs []Seg, start, end int64) string {

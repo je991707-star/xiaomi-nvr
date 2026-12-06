@@ -167,6 +167,7 @@ sudo tailscale serve --bg http://127.0.0.1:8090
 | `CAMERA_NAMES` | 空 | 幫攝影機取名，格式 `資料夾ID=名稱;ID2=名稱2`，例如 `788b2a0c1234=客廳` |
 | `RESCAN_INTERVAL` | `2m` | 多久掃描一次新錄影（最少 `10s`） |
 | `EXPORT_MAX_MINUTES` | `180` | 單次匯出上限（分鐘） |
+| `SEG_CONCURRENCY` | `4`（沒設時） | 同時轉封裝播放片段的 ffmpeg 數量上限，多人同時看或 CPU 較弱時可以調整 |
 
 錄影 `/home/data/xiaomi_backup` 掛到容器的 `/recordings`（攝影機要寫入，所以是可讀寫）；索引快取和匯出暫存放在堆疊資料夾的 `./data`。
 
@@ -183,6 +184,7 @@ sudo tailscale serve --bg http://127.0.0.1:8090
   - 確認 `.220` 沒被其他裝置佔用。
   - 看 `docker logs xiaomi-nvr` 裡 smbd 的錯誤。
   - `SMB_PASS` 要和舊的一樣。
-- **匯出時出現「已有匯出在進行」**：同一時間只做一個匯出，等前一個下載完再試。
+- **匯出時出現「已有其他範圍的匯出在進行」**：不同範圍同時只做一個匯出，等前一個完成再試。同一範圍重複下載、續傳或多連線下載不受影響（結果會保留 10 分鐘）。
+- **出國時時間對不上？** 不會：網頁一律用 NAS 的時區（`TZ`）顯示時間，和瀏覽器所在的時區無關。
 
 更多實作細節見 `Readme_Architecture.md`，測試紀錄見 `TESTING.md`。

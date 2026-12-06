@@ -3,7 +3,7 @@
 const STALE = 30 * 60; // 超過 30 分鐘沒寫入就警告（攝影機約每幾分鐘批次上傳一次）
 
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
-const fmtTime = t => t ? `${ymd(new Date(t * 1000))} ${hms(t)}` : '—';
+const fmtTime = t => t ? `${ymd(t)} ${hms(t)}` : '—';
 function ago(t) {
   const s = Math.max(0, Date.now() / 1000 - t);
   if (s < 60) return `${Math.floor(s)} 秒前`;

@@ -34,9 +34,9 @@ type DaySeg struct {
 }
 
 type camData struct {
-	segs      []Seg               // 依 Start 排序
-	days      map[string][]Seg    // 本地日期 → 片段
-	dayList   []string            // 排序後的日期
+	segs      []Seg            // 依 Start 排序
+	days      map[string][]Seg // 本地日期 → 片段
+	dayList   []string         // 排序後的日期
 	bytes     int64
 	lastWrite int64 // 最新檔案修改時間（含還在寫入的）
 }

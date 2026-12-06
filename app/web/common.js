@@ -1,9 +1,33 @@
 'use strict';
 // 回放頁和狀態頁共用：登入、API、時間格式。
 const $ = id => document.getElementById(id);
-const pad = n => String(n).padStart(2, '0');
-const ymd = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-const hms = t => { const d = new Date(t * 1000); return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`; };
+
+// ---------- 時間：一律用 NAS 的時區（/api/health 的 tz），不依賴瀏覽器時區 ----------
+// 「哪一天」是 NAS 照它的時區切的；出國時瀏覽器時區不同，時間軸和日期仍要對得上。
+let tzFmt = null;
+function setTimeZone(tz) {
+  const opt = { hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' };
+  try { tzFmt = new Intl.DateTimeFormat('en-CA', { ...opt, timeZone: tz || undefined }); }
+  catch { tzFmt = new Intl.DateTimeFormat('en-CA', opt); } // 不認得的時區名稱 → 退回瀏覽器時區
+}
+setTimeZone(); // 拿到 /api/health 之前先用瀏覽器時區
+function tparts(t) { // unix 秒 → {year, month, day, hour, minute, second}（字串，補零）
+  const o = {};
+  for (const p of tzFmt.formatToParts(new Date(t * 1000))) o[p.type] = p.value;
+  return o;
+}
+const ymd = t => { const o = tparts(t); return `${o.year}-${o.month}-${o.day}`; };
+const hms = t => { const o = tparts(t); return `${o.hour}:${o.minute}:${o.second}`; };
+const today = () => ymd(Date.now() / 1000);
+// NAS 時區的 YYYY-MM-DD 00:00 是哪個 unix 秒（先猜 UTC 午夜，再扣掉該時刻的時區偏移，算兩次處理日光節約）
+function dayStart(date) {
+  const [y, m, d] = date.split('-').map(Number);
+  const guess = Date.UTC(y, m - 1, d) / 1000;
+  const off = t => { const o = tparts(t); return Date.UTC(+o.year, o.month - 1, +o.day, +o.hour, +o.minute, +o.second) / 1000 - t; };
+  return guess - off(guess - off(guess));
+}
+// 新的片段清單是否只在尾端新增（播放位置 off 都沒變）
+const appendOnly = (a, b) => b.length >= a.length && a.every((s, i) => b[i].start === s.start && b[i].off === s.off);
 const auth = { token: localStorage.getItem('nvr_token') || '' };
 const tq = (sep = '?') => auth.token ? sep + 't=' + encodeURIComponent(auth.token) : '';
 
@@ -42,6 +66,7 @@ async function api(path, opt = {}) {
 // 讀 /api/health；需要密碼但還沒存過就先登入
 async function health() {
   const h = await fetch('/api/health').then(r => r.json()).catch(() => ({}));
+  setTimeZone(h.tz);
   if (h.auth && !auth.token) await login(false);
   return h;
 }

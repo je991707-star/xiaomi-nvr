@@ -69,7 +69,7 @@ func TestScanAndPlaylist(t *testing.T) {
 	// 2026-12-06 14:00:00 +08:00 = 1796536800
 	write("cam1/2026120614/00M00S_1796536800.mp4", old)
 	write("cam1/2026120614/01M00S_1796536860.mp4", old)
-	write("cam1/2026120614/10M00S_1796537400.mp4", old)         // 中間空 8 分鐘
+	write("cam1/2026120614/10M00S_1796537400.mp4", old)        // 中間空 8 分鐘
 	write("cam1/2026120614/11M00S_1796537460.mp4", time.Now()) // 還在寫 → 不收
 	write("cam1/2026120614/junk.mp4", old)
 	write(".deleted/x/00M00S_1796536800.mp4", old)
