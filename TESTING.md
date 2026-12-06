@@ -34,6 +34,19 @@
 | `-r`、沒有 `-n`、不認得的 `-x`、`-w GRP`、格式錯的 `-s`、同時有 `SMB_*` | ✅ 沒有回收站設定、nmbd 沒跑、各印一行警告／說明，容器照常啟動；省略 browse/readonly/guest 時照 dperson 預設，沒給 `-S` 時最低協定 SMB2 |
 | 環境變數模式（沒有參數）`verify.sh` | ✅ 25/25 |
 
+### `.env` 設定
+| 項目 | 結果 |
+|---|---|
+| 沒有 `.env` 時 `docker compose config` | ✅ 解析階段就報錯：`required variable RECORDINGS_HOST_DIR is missing a value: 請在 .env 設定 RECORDINGS_HOST_DIR（主機上的錄影資料夾）` |
+| 用 `.env.example` 的值（密碼換假值）展開 `compose.yaml` | ✅ 映像、hostname、`/home/data/xiaomi_backup:/storage`、`127.0.0.1:8090:8080`、macvlan `enp3s0` `192.168.50.0/24` `.220`、環境變數都正確 |
+| 和現有 xiaomi-samba 堆疊（`/opt/stacks/xiaomi-samba/docker-compose.yml`，唯讀比對、密碼遮掉）比較 | ✅ `command` 參數完全相同，`container_name`、`hostname`、掛載、IP 也相同 |
+| `compose.yaml` + `compose.build.yaml` | ✅ `build: .`、`image: xiaomi-nvr:local`、`pull_policy: build` |
+| 三個測試堆疊用 `test/.env` 解析 | ✅ `config -q` 都通過 |
+| 密碼含 `$`：`.env` 寫 `SMB_PASS='Te$t9abc'` | ✅ 用 `Te$t9abc` 登入成功，`Te$$t9abc`、`Te` 都失敗（沒有被展開或截斷） |
+| 啟動摘要（兩種模式） | ✅ 印出帳號、分享、允許來源、錄影資料夾、擁有者、時區、攝影機名稱、掃描間隔等，密碼與 TOKEN 都是 `***` |
+| 換映像時 dperson 的匿名 volume（`/etc`、`/var/lib/samba` 等） | ✅ 用拋棄式專案先跑 dperson/samba、再換成這個映像 `up -d`：新容器沒有任何掛載，正常啟動 |
+| 環境變數模式 `verify.sh` | ✅ 25/25 |
+
 ### 影片服務（`test/verify.sh` 25 項全部通過）
 | 項目 | 結果 |
 |---|---|
@@ -96,6 +109,8 @@
 
 - **`tailscale serve` 實際代理與外出連線**：不改主機的 Tailscale 設定，只驗證了它會連的 `127.0.0.1` 路徑。
 
+- **`.env` 用 `$$` 寫法**：只測了單引號；`$$` 是 compose 文件寫明的跳脫方式，沒有實測。
+- **用正式 `compose.yaml` 實際起容器**：`container_name: xiaomi-samba` 和 IP `.220` 會和正在運作的堆疊衝突，只做了 `config` 展開比對；執行行為由相容模式測試堆疊驗證。
 - **相容模式接 macvlan 與真攝影機**：只在 bridge 上用 smbclient 模擬，Dockge 換掉 xiaomi-samba yaml 後要確認攝影機寫得進去、回收站與舊的 `.deleted/` 共存。
 - **相容模式的 `-u` 帶 UID／群組／GID**：程式有處理，但沒有實測。
 - **macvlan `.220` 與真攝影機寫入**：要先停舊容器，留給搬家時確認（README 第 2 節）。nmbd 廣播也一樣。

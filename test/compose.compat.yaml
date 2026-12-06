@@ -1,11 +1,11 @@
-# dperson/samba 相容模式的測試堆疊：參數和正式 xiaomi-samba 堆疊一樣（密碼來自 test/.env 的 SMB_PASS，測試用）。
-# 不用 macvlan：SMB 發布到主機 2445/2139，網頁到 127.0.0.1:8094；錄影放 ./work/storage（掛到 /storage）。
+# dperson/samba 相容模式的測試堆疊：參數和正式 compose.yaml 一樣，值放 test/.env（範本 test/.env.example）。
+# 不用 macvlan：SMB 發布到主機 COMPAT_SMB_PORT/COMPAT_NBT_PORT，網頁到 127.0.0.1:COMPAT_WEB_PORT；錄影放 ./work/storage（掛到 /storage）。
 # 用法（在 test/ 底下）：docker compose -f compose.compat.yaml -p xiaomi-nvr-compat up -d --build
 services:
   xiaomi-nvr-compat:
     build: ..
     container_name: xiaomi-nvr-compat
-    hostname: XIAOMI-NAS
+    hostname: ${SMB_HOSTNAME:-XIAOMI-NAS}
     environment:
       TZ: ${TZ:-Asia/Taipei}
       USERID: ${USERID:-1001}
@@ -18,11 +18,11 @@ services:
     command: >-
       -n -S -p
       -g "ntlm auth = yes"
-      -g "hosts allow = 192.168.50.0/24 172.16.0.0/12 127.0.0.1"
+      -g "hosts allow = ${TEST_HOSTS_ALLOW:-192.168.50.0/24 172.16.0.0/12 127.0.0.1}"
       -g "hosts deny = 0.0.0.0/0"
-      -u "xiaomi_cam;${SMB_PASS:?請在 test/.env 設定 SMB_PASS}"
-      -s "Xiaomi_Backup;/storage;yes;no;no;xiaomi_cam"
+      -u "${SMB_USER:-xiaomi_cam};${SMB_PASS:?請在 test/.env 設定 SMB_PASS}"
+      -s "${SMB_SHARE:-Xiaomi_Backup};/storage;yes;no;no;${SMB_USER:-xiaomi_cam}"
     ports:
-      - "2445:445"
-      - "2139:139"
-      - "127.0.0.1:8094:8080"
+      - "${COMPAT_SMB_PORT:-2445}:445"
+      - "${COMPAT_NBT_PORT:-2139}:139"
+      - "127.0.0.1:${COMPAT_WEB_PORT:-8094}:8080"

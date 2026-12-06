@@ -9,8 +9,10 @@
 | `README.md` | 使用說明：建立 Dockge 堆疊、從舊容器搬家與回復、更新、Tailscale、使用方式 |
 | `TESTING.md` | 測試紀錄（測了什麼、結果、哪些沒測到） |
 | `Dockerfile` | 映像建置 |
-| `compose.yaml` | 正式部署（Dockge 堆疊），SMB 走 macvlan、網頁走 bridge |
-| `.env.example` | `.env` 範本（`SMB_PASS`、`TOKEN`），`.env` 不進 git |
+| `compose.yaml` | 正式部署：取代 Dockge 的 xiaomi-samba 堆疊，用 Docker Hub 映像與 dperson 參數，SMB 走 macvlan、網頁走 bridge |
+| `compose.build.yaml` | 疊在 `compose.yaml` 上改成本機建置 |
+| `.env.example` | `.env` 範本：compose 用到的所有變數與說明，`.env` 不進 git |
+| `test/.env.example` | 測試堆疊用的 `test/.env` 範本 |
 | `rootfs/` | 原樣複製進映像根目錄的檔案（入口 `usr/local/bin/entrypoint`、s6 服務、腳本） |
 | `app/` | 影片服務（Go，只用標準函式庫），`app/web/` 是用 embed 包進執行檔的網頁 |
 | `app/web/vendor/` | hls.js 1.7.4（`hls.min.js` 與授權檔），放在專案裡，不從 CDN 載入 |
@@ -56,7 +58,7 @@
   - 其他 dperson 參數（`-c -G -h -i -I -w -W`）、不認得的參數、缺參數值：印警告後略過，容器照常啟動。
 - `[global]` 照 dperson 的預設：`workgroup = MYGROUP`、`netbios name` = 主機名稱（前 15 字元，compose 的 `hostname:`）、`map to guest = bad user`、關印表機、`create/force create mode 0664`、`directory/force directory mode 0775`、`force user`／`force group`（先寫成 `@FORCE_USER@`／`@FORCE_GROUP@`，由 `init-smb` 換成 PUID/PGID 對應的帳號名稱），所以不管哪個帳號登入，檔案擁有者都固定是 PUID:PGID。
 - 錄影資料夾：`RECORDINGS_DIR` 有設就用它，否則用第一個 `-s` 的路徑（影片在其下的 `xiaomi_camera_videos/`）。
-- 啟動時印出生效的設定摘要（使用者、分享、協定、nmbd、回收站、`-g` 設定、錄影資料夾），密碼一律遮成 `***`。
+- 啟動時印出生效的設定摘要，密碼一律遮成 `***`：相容模式印使用者、分享、協定、nmbd、回收站、`-g` 設定；環境變數模式印 SMB 帳號、分享、允許來源（或 SMB 停用）。兩種模式最後都由 `common()` 印錄影資料夾、擁有者、時區、網頁密碼有沒有設、攝影機名稱、掃描間隔、匯出上限、片段並發，用來確認 `.env` 有沒有讀到。
 
 ## s6-overlay 服務（`rootfs/etc/s6-overlay/`）
 
@@ -181,17 +183,21 @@
 
 ## compose.yaml
 
-- `lan_macvlan`（母網卡 `enp3s0`，`192.168.50.220`）：SMB 139/445，以及區網看網頁（`http://192.168.50.220:8080`）。Debian 主機本身的 smbd 佔用了主機的 139/445，所以 SMB 不能走 bridge 發布。
-- `default`（bridge）：只發布 `127.0.0.1:8090:8080`，給主機上的 `tailscale serve --bg http://127.0.0.1:8090` 代理（同時提供 HTTPS）。
-- 不發布到主機的 `0.0.0.0:8090`：區網裝置連主機 8090 時，DNAT 保留來源 IP，容器的路由表裡 192.168.50.0/24 直接接在 macvlan 網卡上，回覆從 macvlan 送出而不是走回 bridge，形成非對稱路由，連線失敗。主機本機（127.0.0.1）與 tailscale 代理進來的來源是 bridge 閘道，回覆會走回 bridge，沒有這個問題。
-- 錄影 `/home/data/xiaomi_backup` → `/recordings`；索引快取 `./data` → `/data`。
-- `SMB_PASS` 用 `${SMB_PASS:?}` 強制必須在 `.env` 設定。
-- 正式部署：在 NAS 上把 GitHub repo `git clone` 到 `/opt/stacks/xiaomi-nvr/`，由 Dockge 管理；`.env`、`data/` 在 `.gitignore` 裡，`git pull` 不會動到。`build: .` 是本機建置，Dockge 的「更新」只會 pull，不會重建，改程式後要 `docker compose up -d --build`。回復舊容器前要用 `docker compose down`，因為 Dockge 的「停止」不會刪 macvlan 網路，會和舊容器的網段衝突。
+- 直接取代 Dockge 裡現有的 `xiaomi-samba` 堆疊：服務名稱、`container_name: xiaomi-samba`、`hostname`、dperson 的 `command:` 參數、macvlan、IP、掛載 `/storage` 都和原本 dperson/samba 的堆疊相同，只換映像，另外加 `./data`、bridge 和網頁 port。
+- 所有值都從 `.env` 來，compose 本身不含密碼與環境相關的值：必填的（`RECORDINGS_HOST_DIR`、`SMB_PASS`、`LAN_PARENT`、`LAN_SUBNET`、`LAN_GATEWAY`、`SMB_IP`）用 `${VAR:?中文說明}`，沒設定時 compose 在解析階段就報錯；其他用 `${VAR:-預設}`。`LAN_SUBNET` 同時是 macvlan 網段和 `hosts allow`。
+- `image: ${IMAGE:-boan991707/xiaomi-nvr:latest}`，Dockge 的「更新」會拉新映像重建。`compose.build.yaml` 疊上去時改成 `build: .`、`image: xiaomi-nvr:local`、`pull_policy: build`。
+- `lan_macvlan`（母網卡 `LAN_PARENT`，IP `SMB_IP`）：SMB 139/445，以及區網看網頁（`http://<SMB_IP>:8080`）。Debian 主機本身的 smbd 佔用了主機的 139/445，所以 SMB 不能走 bridge 發布。
+- `default`（bridge）：只發布 `127.0.0.1:${WEB_PORT}:8080`，給主機上的 `tailscale serve --bg http://127.0.0.1:8090` 代理（同時提供 HTTPS）。
+- 不發布到主機的 `0.0.0.0`：區網裝置連主機 port 時，DNAT 保留來源 IP，容器的路由表裡區網網段直接接在 macvlan 網卡上，回覆從 macvlan 送出而不是走回 bridge，形成非對稱路由，連線失敗。主機本機（127.0.0.1）與 tailscale 代理進來的來源是 bridge 閘道，回覆會走回 bridge，沒有這個問題。
+- 密碼經 `.env` → compose 插值 → `command:` 字串 → compose 依 shell 規則切參數 → entrypoint 以 `;` 切欄位，所以密碼不能含 `;`、`"`、`\`。`$` 要在 `.env` 用單引號包起來（或寫成 `$$`）；`docker compose config` 的輸出會把 `$` 顯示成 `$$`，實際傳進容器的是單一個 `$`。
+- 換映像時 compose 只會沿用新映像有宣告 `VOLUME` 的匿名 volume。dperson/samba 宣告了 `/etc`、`/var/lib/samba` 等匿名 volume，這個映像沒有宣告任何 `VOLUME`，所以不會被掛到新容器上（實測確認）。
+- 環境變數模式的變數名稱（`SMB_USER`、`SMB_PASS`、`SMB_SHARE`）和 `.env` 相同；唯一的別名是 `USERID`／`GROUPID` = `PUID`／`PGID`。
 
 ## 測試堆疊（`test/compose.test.yaml`）
 
 - 容器名稱 `xiaomi-nvr-test`，專案名稱 `xiaomi-nvr-test`，不用 macvlan（避免和舊容器的 `.220` 衝突）。
 - SMB 發布到主機 `1445`/`1139`，網頁發布到 `8091`；錄影掛 `test/work/recordings`（不進 git）。
+- 三個測試堆疊的值都放 `test/.env`（範本 `test/.env.example`，不進 git）：`SMB_PASS` 必填，port、hosts allow、帳號、時區等都有預設值（`TEST_*`、`COMPAT_*`、`NETTEST_*`）。
 - `SMB_HOSTS_ALLOW` 多放了 `172.16.0.0/12`：經 bridge 進來的連線來源可能是 docker 網段。
 - smbclient 預設的最低協定是 SMB2，測 SMB1 時客戶端要加 `--option='client min protocol=NT1'`。
 - `gen-fake.sh`：攝影機 `788b2a0c1234`，2026-11-30 23:58~23:59（跨午夜）、2026-12-01 14:00~14:02，空 8 分鐘，再 14:10~14:12，秒數故意有 1 秒誤差。檔案都是 HEVC 無 B 幀、每 4 秒一個關鍵幀、影片 60.13 秒、A-law 音軌 62.28 秒，用 `-f mov -brand mp42` 輸出。每個檔色相不同，每一格畫面都不一樣。
@@ -199,14 +205,14 @@
 
 ### 網路驗證堆疊（`test/compose.net.yaml`）
 
-- 和正式部署一樣接 macvlan + bridge。macvlan 用 `external` 加入現有的網路（預設 `xiaomi-samba_lan_macvlan`，可用 `NETTEST_MACVLAN` 改），IP 由 `NETTEST_IP` 指定（必填），所以不會動到那個堆疊本身；`up`／`down` 都要帶 `NETTEST_IP`。
+- 和正式部署一樣接 macvlan + bridge。macvlan 用 `external` 加入現有的網路（預設 `xiaomi-samba_lan_macvlan`，可用 `NETTEST_MACVLAN` 改），IP 由 `NETTEST_IP` 指定（必填，放在 `test/.env`，`up`／`down` 都會讀到），所以不會動到那個堆疊本身。
 - `NETTEST_BIND=0.0.0.0` 時 port 發布到主機所有介面，用來重現區網連「主機 IP:port」失敗；預設 `127.0.0.1` 是正式設定。SMB 關閉。
 - 實測結果：容器路由表是 `default via 172.x（bridge）`、`192.168.50.0/24 dev eth0（macvlan）`。區網連主機 IP:port 逾時，網卡計數顯示請求從 bridge 進（eth1 收 +3）、回覆從 macvlan 出（eth0 送 +4、eth1 送 0）；直接連 macvlan IP:8080 和主機 127.0.0.1 都是 200。
 
 ### dperson 相容模式測試堆疊（`test/compose.compat.yaml`）
 
-- 容器 `xiaomi-nvr-compat`，`hostname: XIAOMI-NAS`，`command:` 和正式 xiaomi-samba 堆疊相同（`-n -S -p -g ... -u ... -s "Xiaomi_Backup;/storage;yes;no;no;xiaomi_cam"`），密碼來自 `test/.env` 的 `SMB_PASS`。
-- 不用 macvlan：SMB 發布到主機 `2445`/`2139`，網頁 `127.0.0.1:8094`；`hosts allow` 多放 `172.16.0.0/12`（經 bridge 進來的來源是 docker 閘道）。錄影 `test/work/storage` → `/storage`。
+- 容器 `xiaomi-nvr-compat`，`hostname: XIAOMI-NAS`，`command:` 和正式 `compose.yaml` 相同（`-n -S -p -g ... -u ... -s ...`，帳號、分享名稱、密碼都從 `test/.env` 來）。
+- 不用 macvlan：SMB 發布到主機 `2445`/`2139`，網頁 `127.0.0.1:8094`（`COMPAT_*` 可改）；`hosts allow` 多放 `172.16.0.0/12`（經 bridge 進來的來源是 docker 閘道）。錄影 `test/work/storage` → `/storage`。
 - `test/work/` 是容器建立的（root 擁有），放假錄影要用容器複製，例如 `docker run --rm -v $PWD/work:/w --entrypoint sh <映像> -c 'cp -a /w/recordings/xiaomi_camera_videos /w/storage/'`。
 
 ### 前端時間測試（`test/web-time.test.js`）

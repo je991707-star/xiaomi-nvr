@@ -1,39 +1,46 @@
+# 正式部署：直接取代 Dockge 裡的 xiaomi-samba 堆疊（原本是 dperson/samba，參數沿用）。
+# 所有值都在 .env（範本 .env.example），這份檔案不含密碼與環境相關的值。
+# 本機建置：docker compose -f compose.yaml -f compose.build.yaml up -d --build
 services:
-  xiaomi-nvr:
-    build: .
-    container_name: xiaomi-nvr
-    hostname: XIAOMI-NAS
+  xiaomi-samba:
+    image: ${IMAGE:-boan991707/xiaomi-nvr:latest}
+    container_name: xiaomi-samba
+    hostname: ${SMB_HOSTNAME:-XIAOMI-NAS} # 也是 SMB 的 netbios 名稱
     restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Asia/Taipei}
+      USERID: ${USERID:-1001} # 等同 PUID：錄影檔案的擁有者
+      GROUPID: ${GROUPID:-1001} # 等同 PGID
+      TOKEN: ${TOKEN:-}
+      CAMERA_NAMES: ${CAMERA_NAMES:-}
+      RESCAN_INTERVAL: ${RESCAN_INTERVAL:-2m}
+      EXPORT_MAX_MINUTES: ${EXPORT_MAX_MINUTES:-180}
+      SEG_CONCURRENCY: ${SEG_CONCURRENCY:-4}
+    volumes:
+      - ${RECORDINGS_HOST_DIR:?請在 .env 設定 RECORDINGS_HOST_DIR（主機上的錄影資料夾）}:/storage
+      - ./data:/data
+    # dperson/samba 的參數（相容模式）；第一個 -s 的路徑就是錄影資料夾
+    command: >-
+      -n -S -p
+      -g "ntlm auth = yes"
+      -g "hosts allow = ${LAN_SUBNET:?請在 .env 設定 LAN_SUBNET（區網網段）}"
+      -g "hosts deny = 0.0.0.0/0"
+      -u "${SMB_USER:-xiaomi_cam};${SMB_PASS:?請在 .env 設定 SMB_PASS（攝影機登入 SMB 的密碼）}"
+      -s "${SMB_SHARE:-Xiaomi_Backup};/storage;yes;no;no;${SMB_USER:-xiaomi_cam}"
     networks:
       lan_macvlan:
-        ipv4_address: 192.168.50.220   # 沿用舊容器的 IP，攝影機不用改設定；區網看網頁也走這裡（http://192.168.50.220:8080）
-      default: {}                      # 只給主機上的 tailscale serve 代理用
+        ipv4_address: ${SMB_IP:?請在 .env 設定 SMB_IP（容器的區網 IP）} # SMB，以及區網看網頁 http://<SMB_IP>:8080
+      default: {} # 只給主機上的 tailscale serve 代理用
     ports:
-      # 只綁主機本機：區網裝置連「主機 IP:8090」時，容器的回覆會從 macvlan 送出（非對稱路由），連不上
-      - "127.0.0.1:8090:8080"
-    environment:
-      TZ: Asia/Taipei
-      PUID: "1001"
-      PGID: "1001"
-      SMB_ENABLED: "true"
-      SMB_USER: xiaomi_cam
-      SMB_PASS: ${SMB_PASS:?請在 .env 設定 SMB_PASS}
-      SMB_SHARE: Xiaomi_Backup
-      SMB_HOSTS_ALLOW: 192.168.50.0/24
-      TOKEN: ${TOKEN:-}
-      CAMERA_NAMES: ""
-      RESCAN_INTERVAL: 2m
-      EXPORT_MAX_MINUTES: "180"
-    volumes:
-      - /home/data/xiaomi_backup:/recordings
-      - ./data:/data
+      # 只綁主機本機：區網裝置連「主機 IP:port」時，容器的回覆會從 macvlan 送出（非對稱路由），連不上
+      - "127.0.0.1:${WEB_PORT:-8090}:8080"
 
 networks:
   lan_macvlan:
     driver: macvlan
     driver_opts:
-      parent: enp3s0
+      parent: ${LAN_PARENT:?請在 .env 設定 LAN_PARENT（主機網卡名稱，例如 enp3s0）}
     ipam:
       config:
-        - subnet: 192.168.50.0/24
-          gateway: 192.168.50.1
+        - subnet: ${LAN_SUBNET:?請在 .env 設定 LAN_SUBNET（區網網段）}
+          gateway: ${LAN_GATEWAY:?請在 .env 設定 LAN_GATEWAY（區網閘道）}

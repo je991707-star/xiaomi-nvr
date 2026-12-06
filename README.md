@@ -16,75 +16,133 @@
 
 ---
 
-## 1. 建立 Dockge 堆疊
+## 1. 部署：把 Dockge 裡的 xiaomi-samba 換成這個映像
 
-Dockge 只管理 `/opt/stacks` 底下的堆疊（預設值，以 Dockge compose 裡的 `DOCKGE_STACKS_DIR` 為準）。`compose.yaml` 用 `build: .` 在 NAS 上建置映像，所以**整個專案資料夾**都要放進堆疊目錄，只貼 compose 內容是不夠的。
+不用另外開堆疊：原本的 `xiaomi-samba` 堆疊（`dperson/samba`）換成下面的 compose 就好，`command:` 的 dperson 參數、macvlan、IP、掛載路徑都一樣，攝影機不用重設。映像從 Docker Hub 拉（`boan991707/xiaomi-nvr`），NAS 上不用建置。
 
-### 1.1 從 GitHub 抓到 NAS
-
-```bash
-sudo git clone https://github.com/je991707-star/xiaomi-nvr.git /opt/stacks/xiaomi-nvr
-```
-
-`.env` 和 `data/` 都在 `.gitignore` 裡，之後 `git pull` 不會動到它們。
-
-### 1.2 設定 `.env`
-
-在 Dockge 打開 `xiaomi-nvr` 堆疊（沒出現的話重新整理頁面），按「編輯」，在下方的 `.env` 欄位填入：
-
-```
-SMB_PASS=和舊 xiaomi-samba 容器一樣的密碼
-TOKEN=網頁登入用的密碼
-```
-
-- `SMB_PASS` 必填：沒填的話 compose 會直接報錯，不會啟動。舊密碼在舊 xiaomi-samba 堆疊的 compose 裡，`-u "xiaomi_cam;<密碼>"` 那一段。
-- `TOKEN` 留空等於網頁不設密碼。會從 Tailscale 連進來的話，建議一定要設。
-- 也可以直接編輯 `/opt/stacks/xiaomi-nvr/.env`，範本見 `.env.example`。`.env` 不會進 git。
-
-### 1.3 先建好映像（可選，縮短停機時間）
-
-在舊容器還在跑的時候先建置，換容器時只會停幾秒：
+### 1.1 先備份原本的 compose
 
 ```bash
-cd /opt/stacks/xiaomi-nvr && sudo docker compose build
+cd /opt/stacks/xiaomi-samba && sudo cp docker-compose.yml docker-compose.yml.dperson-backup
 ```
 
-建置時會跑 Go 的單元測試，測試沒過就不會產生映像。
+舊密碼就在這份檔案 `-u "xiaomi_cam;<密碼>"` 那一段，等一下要填到 `.env`。
+
+### 1.2 在 Dockge 編輯 xiaomi-samba
+
+compose 整份換成這份（和 repo 的 `compose.yaml` 相同，不含任何密碼與環境相關的值）：
+
+```yaml
+services:
+  xiaomi-samba:
+    image: ${IMAGE:-boan991707/xiaomi-nvr:latest}
+    container_name: xiaomi-samba
+    hostname: ${SMB_HOSTNAME:-XIAOMI-NAS}
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Asia/Taipei}
+      USERID: ${USERID:-1001}
+      GROUPID: ${GROUPID:-1001}
+      TOKEN: ${TOKEN:-}
+      CAMERA_NAMES: ${CAMERA_NAMES:-}
+      RESCAN_INTERVAL: ${RESCAN_INTERVAL:-2m}
+      EXPORT_MAX_MINUTES: ${EXPORT_MAX_MINUTES:-180}
+      SEG_CONCURRENCY: ${SEG_CONCURRENCY:-4}
+    volumes:
+      - ${RECORDINGS_HOST_DIR:?請在 .env 設定 RECORDINGS_HOST_DIR（主機上的錄影資料夾）}:/storage
+      - ./data:/data
+    command: >-
+      -n -S -p
+      -g "ntlm auth = yes"
+      -g "hosts allow = ${LAN_SUBNET:?請在 .env 設定 LAN_SUBNET（區網網段）}"
+      -g "hosts deny = 0.0.0.0/0"
+      -u "${SMB_USER:-xiaomi_cam};${SMB_PASS:?請在 .env 設定 SMB_PASS（攝影機登入 SMB 的密碼）}"
+      -s "${SMB_SHARE:-Xiaomi_Backup};/storage;yes;no;no;${SMB_USER:-xiaomi_cam}"
+    networks:
+      lan_macvlan:
+        ipv4_address: ${SMB_IP:?請在 .env 設定 SMB_IP（容器的區網 IP）}
+      default: {}
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8090}:8080"
+
+networks:
+  lan_macvlan:
+    driver: macvlan
+    driver_opts:
+      parent: ${LAN_PARENT:?請在 .env 設定 LAN_PARENT（主機網卡名稱，例如 enp3s0）}
+    ipam:
+      config:
+        - subnet: ${LAN_SUBNET:?請在 .env 設定 LAN_SUBNET（區網網段）}
+          gateway: ${LAN_GATEWAY:?請在 .env 設定 LAN_GATEWAY（區網閘道）}
+```
+
+下方的 `.env` 欄位填入（每個變數的說明見 repo 的 `.env.example`）：
+
+```
+IMAGE=boan991707/xiaomi-nvr:latest
+TZ=Asia/Taipei
+USERID=1001
+GROUPID=1001
+
+RECORDINGS_HOST_DIR=/home/data/xiaomi_backup
+
+SMB_HOSTNAME=XIAOMI-NAS
+SMB_USER=xiaomi_cam
+SMB_PASS=<密碼>
+SMB_SHARE=Xiaomi_Backup
+
+LAN_PARENT=enp3s0
+LAN_SUBNET=192.168.50.0/24
+LAN_GATEWAY=192.168.50.1
+SMB_IP=192.168.50.220
+
+TOKEN=<網頁密碼>
+WEB_PORT=8090
+```
+
+- 標「必填」的（`RECORDINGS_HOST_DIR`、`SMB_PASS`、`LAN_PARENT`、`LAN_SUBNET`、`LAN_GATEWAY`、`SMB_IP`）沒填，compose 會在解析階段就報錯並用中文說明缺什麼，不會啟動。
+- **密碼裡有 `$`**：整個值用單引號包起來，例如 `SMB_PASS='ab$cd'`，或把 `$` 寫成 `$$`。沒處理的話 `$cd` 會被當成變數，展開成空字串。
+- 密碼不要含 `;`、`"`、`\`：`;` 是 `-u` 參數的欄位分隔，`"`、`\` 會破壞 `command:` 的引號。
+- `TOKEN` 留空等於網頁不設密碼。會從 Tailscale 連進來的話，一定要設。
+- `USERID`／`GROUPID` 沿用 dperson 的名稱，等同其他容器常見的 `PUID`／`PGID`。
+
+### 1.3 部署前確認展開結果
+
+在 NAS 上（存檔後）執行：
+
+```bash
+cd /opt/stacks/xiaomi-samba && sudo docker compose config
+```
+
+逐項和備份的 `docker-compose.yml.dperson-backup` 比對，特別是 `command:` 裡的 `-u`、`-s`、`hosts allow`，以及 IP、網卡、錄影路徑要和原本一模一樣。`config` 的輸出會把 `$` 顯示成 `$$`（這是 compose 的跳脫寫法，實際傳進容器的是單一個 `$`）。
+
+### 1.4 部署與驗證
+
+按 Dockge 的「部署」。換映像時容器會重建，攝影機中斷不到一分鐘；舊 dperson 容器留下的匿名 volume 不會掛到新容器上。
+
+1. log 裡要看到啟動摘要（密碼顯示 `***`）、`smbd version … started.`、`nmbd version … started.`、`影片服務啟動 :8080`、`index: 1 台攝影機、… 段`。smb.conf 有錯時容器會直接停止。
+   ```bash
+   docker logs xiaomi-samba 2>&1 | grep -E "entrypoint|smbd version|nmbd version|影片服務|index:" | head -20
+   ```
+2. 攝影機繼續寫入：幾分鐘內有新錄影進來，擁有者是 1001（攝影機每隔幾分鐘批次上傳，等 5～10 分鐘再看比較準）。
+   ```bash
+   ls -lt /home/data/xiaomi_backup/xiaomi_camera_videos/*/ | head
+   ```
+3. 區網打開 `http://192.168.50.220:8080/status.html`：「最後寫入」是綠色的幾分鐘前，攝影機上傳時下方會看到它的 SMB1（NT1）連線；回放頁能播放。
+4. 主機執行 `sudo tailscale serve --bg http://127.0.0.1:8090` 之後，外出用 `https://<主機名稱>.<tailnet>.ts.net/` 能開（第 4 節）。
 
 第一次啟動要掃描所有錄影建立索引（實測 2.5 萬個檔約 4 分鐘），這段時間網頁上看不到錄影；之後重啟只要零點幾秒。
 
----
+### 1.5 有問題就回復
 
-## 2. 從舊的 xiaomi-samba 容器搬過來
+在 Dockge 編輯 xiaomi-samba，compose 換回備份的 `docker-compose.yml.dperson-backup` 內容（`image: dperson/samba`），按「部署」。或在 NAS 上：
 
-兩個容器用同一個 IP（`.220`），macvlan 網段也一樣，所以**不能同時存在**。以下用 `/path/to/xiaomi-samba` 代表舊堆疊所在的資料夾。
+```bash
+cd /opt/stacks/xiaomi-samba && sudo cp docker-compose.yml.dperson-backup docker-compose.yml && sudo docker compose up -d
+```
 
-1. **停掉舊容器**（`down` 才會把舊的 macvlan 網路一起刪掉）：
-   ```bash
-   cd /path/to/xiaomi-samba && docker compose down
-   ```
-2. **在 Dockge 按「啟動」**。如果沒有先建好映像，這時候會先建置，大約需要 1～2 分鐘。
-3. **確認**：
-   - log 裡要看到 `smbd version … started.`、`nmbd version … started.`、`影片服務啟動 :8080`、`index: 1 台攝影機、… 段`。smb.conf 有錯或缺 `SMB_PASS` 時，容器會直接停止。
-     ```bash
-     docker logs xiaomi-nvr 2>&1 | grep -E "smbd version|nmbd version|影片服務|index:" | head
-     ```
-   - 幾分鐘內有新錄影進來，擁有者是 `xiaomi_cam`（1001）：
-     ```bash
-     ls -lt /home/data/xiaomi_backup/xiaomi_camera_videos/*/ | head
-     ```
-     攝影機是每隔幾分鐘批次上傳，等 5～10 分鐘再看比較準。
-   - 打開 `http://192.168.50.220:8080/status.html`，「最後寫入」是綠色的幾分鐘前。攝影機上傳時，下方會看到它的 SMB1（NT1）連線。
-   - 回放頁能播放。
-4. **有問題就回復**：
-   ```bash
-   cd /opt/stacks/xiaomi-nvr && docker compose down
-   cd /path/to/xiaomi-samba && docker compose up -d
-   ```
-   - 要用 `down`：Dockge 的「停止」不會刪掉 macvlan 網路，舊容器會因為網段衝突起不來。
-   - 不要按 Dockge 的「刪除」：它會把 `/opt/stacks/xiaomi-nvr` 整個資料夾刪掉。
-   - 錄影檔兩邊共用，回復不會掉資料。
-5. 跑幾天都沒問題，再刪掉 `/path/to/xiaomi-samba/`。
+- 錄影檔兩邊共用，回復不會掉資料。dperson 預設也開回收站，刪掉的檔一樣在 `.deleted/`。
+- 換回去後 `./data`（索引快取）留著沒關係，dperson 用不到。
 
 > macvlan 的限制：**NAS 主機本身連不到 `192.168.50.220`**（網頁在主機上請用 `http://127.0.0.1:8090`）。要從 Linux 測 SMB，得在區網的另一台機器上執行：
 > ```bash
@@ -94,13 +152,24 @@ cd /opt/stacks/xiaomi-nvr && sudo docker compose build
 
 ---
 
-## 3. 更新程式
+## 2. 不用 Docker Hub，自己建置
 
-Dockge 的「更新」按鈕只會 `pull` 映像，不會重新建置本機的 `build: .`。所以要更新時，先抓最新的程式，再重新建置：
+把專案抓到 NAS，用 `compose.build.yaml` 疊在 `compose.yaml` 上，改成本機建置（映像名稱 `xiaomi-nvr:local`）。建置時會跑 Go 的單元測試，沒過就不會產生映像。
 
 ```bash
-cd /opt/stacks/xiaomi-nvr && sudo git pull && sudo docker compose up -d --build
+git clone https://github.com/je991707-star/xiaomi-nvr.git && cd xiaomi-nvr
+cp .env.example .env   # 編輯 .env，填好必填的值
+docker compose -f compose.yaml -f compose.build.yaml up -d --build
 ```
+
+`.env` 和 `data/` 都在 `.gitignore` 裡，`git pull` 不會動到它們。
+
+---
+
+## 3. 更新
+
+- 用 Docker Hub 的映像：Dockge 的「更新」按鈕就會拉最新的 `latest` 並重建容器。要固定版本就把 `.env` 的 `IMAGE` 改成例如 `boan991707/xiaomi-nvr:1.1`。
+- 自己建置的：`git pull && docker compose -f compose.yaml -f compose.build.yaml up -d --build`。
 
 ---
 
@@ -125,7 +194,7 @@ sudo tailscale serve --bg http://127.0.0.1:8090
 
 - SMB 只在區網的 `.220` 上，不會經過 Tailscale。也不應該經過，SMB1 有已知漏洞。
 - 從外面連的話，**一定要設 `TOKEN`**。
-- 區網的 `.220:8080` 不受 `SMB_HOSTS_ALLOW` 限制（那只管 SMB），區網裡任何裝置都連得到，只靠 `TOKEN` 擋。
+- 區網的 `.220:8080` 不受 `hosts allow` 限制（那只管 SMB），區網裡任何裝置都連得到，只靠 `TOKEN` 擋。
 
 **想在 Android 裝成真正的 App（PWA）**：Chrome 只有在 HTTPS 下才會把網頁安裝成 App。區網的 `http://192.168.50.220:8080` 加到主畫面只會是一個開瀏覽器的捷徑，要用上面 Tailscale 的 `https://…ts.net/` 開啟，再「安裝應用程式」。iPhone 的 Safari 在 http 下「加入主畫面」就能全螢幕開啟。
 
@@ -153,24 +222,36 @@ sudo tailscale serve --bg http://127.0.0.1:8090
 
 ---
 
-## 6. 環境變數
+## 6. 設定（`.env`）與環境變數
 
-| 變數 | compose 裡的值 | 說明 |
+所有密碼、帳號、路徑、IP、網卡、網段、port、映像名稱、時區都放在 `.env`，compose 只用 `${變數}` 引用。完整清單和說明在 `.env.example`。
+
+### `.env` 的變數（compose 用）
+
+| 變數 | 預設 | 說明 |
 |---|---|---|
-| `TZ` | `Asia/Taipei` | 用來切「一天」的時區 |
-| `PUID` / `PGID` | `1001` | 錄影檔案的擁有者，和舊容器一樣 |
-| `SMB_ENABLED` | `true` | 改成 `false` 就不啟動 Samba（例如換成新款攝影機之後） |
-| `SMB_USER` / `SMB_PASS` | `xiaomi_cam` / `.env` | 攝影機登入 SMB 的帳號密碼 |
+| `IMAGE` | `boan991707/xiaomi-nvr:latest` | 映像；固定版本用 `…:1.1` |
+| `TZ` | `Asia/Taipei` | 用來切「一天」的時區，網頁也照它顯示 |
+| `USERID` / `GROUPID` | `1001` | 錄影檔案的擁有者；沿用 dperson 的名稱，**等同 `PUID` / `PGID`** |
+| `RECORDINGS_HOST_DIR` | 必填 | 主機上的錄影資料夾，掛到容器的 `/storage`（可讀寫，攝影機要寫入） |
+| `SMB_HOSTNAME` | `XIAOMI-NAS` | 容器 hostname，也是 SMB 的 netbios 名稱 |
+| `SMB_USER` / `SMB_PASS` | `xiaomi_cam` / 必填 | 攝影機登入 SMB 的帳號密碼 |
 | `SMB_SHARE` | `Xiaomi_Backup` | 分享名稱 |
-| `SMB_HOSTS_ALLOW` | `192.168.50.0/24` | 允許連 SMB 的網段，其他一律拒絕 |
-| `TOKEN` | `.env` | 網頁／API 的密碼，留空就不驗證 |
+| `LAN_PARENT` | 必填 | macvlan 接的主機網卡，例如 `enp3s0` |
+| `LAN_SUBNET` / `LAN_GATEWAY` | 必填 | 區網網段與閘道；網段也是 SMB 的 `hosts allow`，其他來源一律拒絕 |
+| `SMB_IP` | 必填 | 容器的區網 IP（攝影機與區網看網頁都連這個） |
+| `TOKEN` | 空 | 網頁／API 的密碼，留空就不驗證 |
+| `WEB_PORT` | `8090` | 網頁綁在主機 `127.0.0.1` 的 port，給 `tailscale serve` 用 |
 | `CAMERA_NAMES` | 空 | 幫攝影機取名，格式 `資料夾ID=名稱;ID2=名稱2`，例如 `788b2a0c1234=客廳` |
 | `RESCAN_INTERVAL` | `2m` | 多久掃描一次新錄影（最少 `10s`） |
-| `RECORDINGS_DIR` | `/recordings` | 錄影資料夾（容器內路徑） |
 | `EXPORT_MAX_MINUTES` | `180` | 單次匯出上限（分鐘） |
-| `SEG_CONCURRENCY` | `4`（沒設時） | 同時轉封裝播放片段的 ffmpeg 數量上限，多人同時看或 CPU 較弱時可以調整 |
+| `SEG_CONCURRENCY` | `4` | 同時轉封裝播放片段的 ffmpeg 數量上限，多人同時看或 CPU 較弱時可以調整 |
 
-另外也可以直接用舊 `dperson/samba` 的參數（`command:` 裡的 `-n -S -p -g -u -s`，以及 `USERID`／`GROUPID`），容器會自動切到相容模式，兩種都有時以參數為準：
+容器啟動時會在 log 印出生效的設定（密碼顯示 `***`），可以用來確認 `.env` 有沒有讀到。索引快取和匯出暫存放在堆疊資料夾的 `./data`。
+
+### dperson/samba 參數（相容模式）
+
+`compose.yaml` 的 `command:` 用的是舊 `dperson/samba` 的參數，容器看到參數就自動切到相容模式：
 
 | 參數 | 作用 |
 |---|---|
@@ -184,7 +265,17 @@ sudo tailscale serve --bg http://127.0.0.1:8090
 
 其他 dperson 參數會印警告後略過。workgroup 是 `MYGROUP`，netbios 名稱是 compose 的 `hostname:`。
 
-錄影 `/home/data/xiaomi_backup` 掛到容器的 `/recordings`（攝影機要寫入，所以是可讀寫）；索引快取和匯出暫存放在堆疊資料夾的 `./data`。
+### 不用參數：環境變數模式
+
+`command:` 沒有參數時改用下面的環境變數產生 Samba 設定（測試堆疊 `test/compose.test.yaml` 用的就是這種）。兩種同時出現時以參數為準。
+
+| 變數 | 預設 | 說明 |
+|---|---|---|
+| `SMB_ENABLED` | `true` | 改成 `false` 就不啟動 Samba（例如換成新款攝影機之後） |
+| `SMB_USER` / `SMB_PASS` | 必填 | 帳號密碼 |
+| `SMB_SHARE` | `Xiaomi_Backup` | 分享名稱 |
+| `SMB_HOSTS_ALLOW` | `192.168.50.0/24` | 允許連 SMB 的來源，其他一律拒絕 |
+| `RECORDINGS_DIR` | `/recordings` | 錄影資料夾（容器內路徑） |
 
 ---
 
@@ -195,10 +286,10 @@ sudo tailscale serve --bg http://127.0.0.1:8090
 - **Firefox 不能播**：錄影是 H.265（HEVC），Firefox 不支援。請用 Chrome、Edge 或 Safari（iOS 17.1 以上）。
 - **網頁顯示的時間和畫面上攝影機壓的時間差幾秒**：攝影機檔名裡的開始時間本身就有 ±1～5 秒的誤差，影片播放本身是連續的，不受影響。
 - **攝影機寫不進去**：
-  - 確認舊容器已經 `down`。
-  - 確認 `.220` 沒被其他裝置佔用。
-  - 看 `docker logs xiaomi-nvr` 裡 smbd 的錯誤。
-  - `SMB_PASS` 要和舊的一樣。
+  - 確認 `SMB_IP`（`.220`）沒被其他裝置佔用。
+  - 看 `docker logs xiaomi-samba` 開頭的啟動摘要與 smbd 的錯誤。
+  - `SMB_PASS` 要和舊的一樣（密碼有 `$` 要加單引號，見 1.2）。
+- **`docker compose config` 報「required variable … is missing a value」**：`.env` 少了訊息裡那個必填變數。
 - **匯出時出現「已有其他範圍的匯出在進行」**：不同範圍同時只做一個匯出，等前一個完成再試。同一範圍重複下載、續傳或多連線下載不受影響（結果會保留 10 分鐘）。
 - **出國時時間對不上？** 不會：網頁一律用 NAS 的時區（`TZ`）顯示時間，和瀏覽器所在的時區無關。
 

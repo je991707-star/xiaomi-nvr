@@ -1,0 +1,7 @@
+# 本機建置用（不從 Docker Hub 拉），疊在 compose.yaml 上：
+#   docker compose -f compose.yaml -f compose.build.yaml up -d --build
+services:
+  xiaomi-samba:
+    build: .
+    image: xiaomi-nvr:local
+    pull_policy: build

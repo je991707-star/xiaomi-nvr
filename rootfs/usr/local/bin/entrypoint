@@ -12,9 +12,22 @@ chmod 700 "$C"
 export PUID="${PUID:-${USERID:-1001}}"
 export PGID="${PGID:-${GROUPID:-1001}}"
 
+# 生效的共同設定（密碼遮掉），方便確認 .env 有沒有讀到
+common() {
+  echo "  錄影資料夾 $RECORDINGS_DIR（影片在 $RECORDINGS_DIR/xiaomi_camera_videos），檔案擁有者 $PUID:$PGID"
+  echo "  時區 ${TZ:-（未設定，UTC）}，網頁密碼 $([ -n "${TOKEN:-}" ] && echo '***' || echo '未設定（不驗證）')，攝影機名稱 ${CAMERA_NAMES:-（無）}"
+  echo "  掃描間隔 ${RESCAN_INTERVAL:-2m}，匯出上限 ${EXPORT_MAX_MINUTES:-180} 分鐘，片段並發 ${SEG_CONCURRENCY:-4}"
+}
+
 if [ $# -eq 0 ]; then
   export RECORDINGS_DIR="${RECORDINGS_DIR:-/recordings}"
-  echo "entrypoint: 環境變數模式（SMB_*），錄影 $RECORDINGS_DIR，檔案擁有者 $PUID:$PGID"
+  echo "entrypoint: 環境變數模式（SMB_*）"
+  if [ "${SMB_ENABLED:-true}" = true ]; then
+    echo "  SMB 使用者 ${SMB_USER:-（未設定）}（密碼 $([ -n "${SMB_PASS:-}" ] && echo '***' || echo '未設定')），分享 [${SMB_SHARE:-Xiaomi_Backup}]，允許 ${SMB_HOSTS_ALLOW:-192.168.50.0/24}"
+  else
+    echo "  SMB 停用（SMB_ENABLED=$SMB_ENABLED）"
+  fi
+  common
   exec /init
 fi
 
@@ -138,5 +151,5 @@ printf '%s' "$globals" | while IFS= read -r g; do [ -z "$g" ] || echo "  global�
 
 export RECORDINGS_DIR="${RECORDINGS_DIR:-$(head -n1 "$C/paths" 2>/dev/null || true)}"
 export RECORDINGS_DIR="${RECORDINGS_DIR:-/recordings}"
-echo "  錄影資料夾 $RECORDINGS_DIR（影片在 $RECORDINGS_DIR/xiaomi_camera_videos），檔案擁有者 $PUID:$PGID"
+common
 exec /init
