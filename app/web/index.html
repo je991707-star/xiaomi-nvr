@@ -8,94 +8,87 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-180.png">
-<meta name="theme-color" content="#1b1b1b">
+<meta name="theme-color" content="#131315">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
 </head>
 <body class="replay">
-<header class="topbar">
-  <a class="brand" href="./">小米攝影機</a>
-  <nav class="tabs"><a href="./" class="on" aria-current="page">回放</a><a href="status.html">狀態</a></nav>
+<header class="toolbar">
+  <button id="camBtn" class="tool" popovertarget="camPop" title="攝影機" aria-label="攝影機"><svg><use href="#i-camera"/></svg></button>
+  <button id="dateBtn" class="tool date" popovertarget="datePop" title="選擇日期" aria-label="選擇日期"><svg><use href="#i-calendar"/></svg><span id="dateLabel"></span></button>
+  <span class="spacer"></span>
+  <button id="exportBtn" class="tool" popovertarget="exportPop" title="匯出片段" aria-label="匯出片段"><svg><use href="#i-scissors"/></svg></button>
+  <button id="eventsBtn" class="tool" popovertarget="eventsPop" title="變動事件" aria-label="變動事件"><svg><use href="#i-activity"/></svg><span id="motionCount" class="badge"></span></button>
+  <a id="statusLink" class="tool" href="status.html" title="狀態" aria-label="狀態"><svg><use href="#i-server"/></svg><span id="statusDot" class="dot"></span></a>
 </header>
 
-<div class="layout">
-  <aside class="side">
-    <section>
-      <h3>攝影機</h3>
-      <ul id="camList" class="cam-list" aria-label="攝影機"></ul>
-    </section>
-
-    <section>
-      <div class="cal-head">
-        <button id="calPrev" class="icon ghost" aria-label="上個月"><svg><use href="#i-left"/></svg></button>
-        <strong id="calTitle"></strong>
-        <button id="calNext" class="icon ghost" aria-label="下個月"><svg><use href="#i-right"/></svg></button>
-      </div>
-      <div id="cal" class="cal" role="grid" aria-label="日期：亮的日期有錄影"></div>
-      <div class="cal-foot">
-        <button id="prevDay" class="ghost" title="前一個有錄影的日期">‹ 前一天</button>
-        <button id="nextDay" class="ghost" title="後一個有錄影的日期">後一天 ›</button>
-      </div>
-    </section>
-
-    <section class="motion">
-      <div class="sec-head"><h3>變動 <span id="motionCount" class="dim"></span></h3><button id="motionSet" class="ghost" title="靈敏度與忽略區域">設定</button></div>
-      <p id="motionInfo" class="dim"></p>
-      <ul id="events" class="events" aria-label="變動事件"></ul>
-    </section>
-
-    <section class="export">
-      <h3>匯出</h3>
-      <div class="mark"><button id="setIn">起點</button><span id="inTime">--:--:--</span></div>
-      <div class="mark"><button id="setOut">終點</button><span id="outTime">--:--:--</span></div>
-      <div class="row">
-        <a id="download" class="button" aria-disabled="true"><svg><use href="#i-download"/></svg>下載 mp4</a>
-        <button id="clearRange" class="icon" title="清除起終點" aria-label="清除起終點"><svg><use href="#i-x"/></svg></button>
-      </div>
-      <p id="exportHint"></p>
-    </section>
-  </aside>
-
-  <main class="stage">
-    <div id="player">
-      <video id="video" playsinline muted></video>
-      <div class="osd"><span id="osdCam"></span><span id="clock" aria-live="off"></span></div>
-      <div id="msg" hidden></div>
-    </div>
-
-    <div class="bar">
-      <div class="group">
-        <button data-skip="-60" title="Shift+←">−1分</button>
-        <button data-skip="-10" class="icon" title="← 倒退 10 秒" aria-label="倒退 10 秒"><svg><use href="#i-back"/></svg></button>
-        <button id="play" class="icon" title="空白鍵" aria-label="播放"><svg><use id="playIcon" href="#i-play"/></svg></button>
-        <button data-skip="10" class="icon" title="→ 快轉 10 秒" aria-label="快轉 10 秒"><svg><use href="#i-fwd"/></svg></button>
-        <button data-skip="60" title="Shift+→">+1分</button>
-        <button id="latest" title="跳到最新的錄影">最新</button>
-        <button id="prevMotion" title=", 上一個變動">‹ 變動</button>
-        <button id="nextMotion" title=". 下一個變動">變動 ›</button>
-      </div>
-      <div class="group">
-        <span class="label">倍速</span>
-        <span class="seg">
-          <button data-rate="1" class="on" title="1">1x</button><button data-rate="2" title="2">2x</button><button data-rate="4" title="3">4x</button><button data-rate="8" title="4">8x</button>
-        </span>
-      </div>
-      <div class="group">
-        <span class="label">範圍</span>
-        <span class="seg">
-          <button data-span="600">10分</button><button data-span="3600">1時</button><button data-span="21600">6時</button><button data-span="86400">24時</button>
-        </span>
-      </div>
-      <div class="group right">
-        <button id="mute" class="icon" title="靜音" aria-label="靜音"><svg><use id="muteIcon" href="#i-muted"/></svg></button>
-        <button id="full" class="icon" title="F 全螢幕" aria-label="全螢幕"><svg><use href="#i-full"/></svg></button>
-      </div>
-    </div>
-
-    <canvas id="timeline" aria-label="時間軸：上方細條是整天，下方可拖曳、點一下跳過去、滾輪縮放"></canvas>
-  </main>
+<div id="camPop" class="pop left" popover>
+  <h3>攝影機</h3>
+  <ul id="camList" class="cam-list" aria-label="攝影機"></ul>
 </div>
+
+<div id="datePop" class="pop left date-pop" popover>
+  <div class="cal-head">
+    <button id="calPrev" class="icon ghost" title="上個月" aria-label="上個月"><svg><use href="#i-left"/></svg></button>
+    <strong id="calTitle"></strong>
+    <button id="calNext" class="icon ghost" title="下個月" aria-label="下個月"><svg><use href="#i-right"/></svg></button>
+  </div>
+  <div id="cal" class="cal" role="grid" aria-label="日期：亮的日期有錄影"></div>
+  <div class="cal-foot">
+    <button id="prevDay" class="ghost" title="前一個有錄影的日期">‹ 前一天</button>
+    <button id="latest" class="ghost" title="跳到最新的錄影">最新</button>
+    <button id="nextDay" class="ghost" title="後一個有錄影的日期">後一天 ›</button>
+  </div>
+</div>
+
+<div id="exportPop" class="pop right export" popover>
+  <h3>匯出片段</h3>
+  <div class="mark"><button id="setIn">設為起點</button><span id="inTime">--:--:--</span></div>
+  <div class="mark"><button id="setOut">設為終點</button><span id="outTime">--:--:--</span></div>
+  <div class="row">
+    <a id="download" class="button" aria-disabled="true"><svg><use href="#i-download"/></svg>下載 mp4</a>
+    <button id="clearRange" class="icon" title="清除起終點" aria-label="清除起終點"><svg><use href="#i-x"/></svg></button>
+  </div>
+  <p id="exportHint"></p>
+</div>
+
+<div id="eventsPop" class="pop right motion" popover>
+  <div class="sec-head"><h3>變動事件</h3><button id="motionSet" class="ghost" title="靈敏度與忽略區域">設定</button></div>
+  <p id="motionInfo" class="dim"></p>
+  <ul id="events" class="events" aria-label="變動事件"></ul>
+</div>
+
+<main class="stage">
+  <div id="player">
+    <div class="frame">
+    <video id="video" playsinline muted></video>
+    <div class="overlay">
+      <button id="mute" class="icon" title="開啟聲音" aria-label="開啟聲音"><svg><use id="muteIcon" href="#i-muted"/></svg></button>
+      <button id="full" class="icon" title="全螢幕（F）" aria-label="全螢幕"><svg><use href="#i-full"/></svg></button>
+    </div>
+    </div>
+    <div id="msg" hidden></div>
+  </div>
+
+  <canvas id="timeline" aria-label="時間軸：左右拖曳、點一下跳過去、滾輪縮放"></canvas>
+
+  <div class="controls">
+    <span class="seg">
+      <button data-span="600">10分</button><button data-span="3600">1時</button><button data-span="21600">6時</button><button data-span="86400">24時</button>
+    </span>
+    <div class="transport">
+      <button data-skip="-30" class="skip" title="倒退 30 秒（Shift+←）" aria-label="倒退 30 秒"><svg><use href="#i-ccw"/></svg><span>30</span></button>
+      <button data-skip="-10" class="skip" title="倒退 10 秒（←）" aria-label="倒退 10 秒"><svg><use href="#i-ccw"/></svg><span>10</span></button>
+      <button id="play" class="play" title="播放／暫停（空白鍵）" aria-label="播放"><svg><use id="playIcon" href="#i-play"/></svg></button>
+      <button data-skip="10" class="skip" title="快轉 10 秒（→）" aria-label="快轉 10 秒"><svg><use href="#i-cw"/></svg><span>10</span></button>
+      <button data-skip="30" class="skip" title="快轉 30 秒（Shift+→）" aria-label="快轉 30 秒"><svg><use href="#i-cw"/></svg><span>30</span></button>
+    </div>
+    <span class="seg rate">
+      <button data-rate="1" class="on" title="1">1×</button><button data-rate="2" title="2">2×</button><button data-rate="4" title="3">4×</button><button data-rate="8" title="4">8×</button>
+    </span>
+  </div>
+</main>
 
 <dialog id="motionDlg">
   <form method="dialog" class="motion-form">
@@ -115,8 +108,13 @@
 <svg hidden xmlns="http://www.w3.org/2000/svg">
   <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></symbol>
   <symbol id="i-pause" viewBox="0 0 24 24"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" fill="currentColor"/></symbol>
-  <symbol id="i-back" viewBox="0 0 24 24"><path d="M11 6 5 12l6 6M19 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
-  <symbol id="i-fwd" viewBox="0 0 24 24"><path d="m13 6 6 6-6 6M5 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-ccw" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.4-5.7M4 4v4.5h4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-cw" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7M20 4v4.5h-4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8h3l1.6-2.5h6.8L17 8h3v11H4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="12" cy="13" r="3.2" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol>
+  <symbol id="i-calendar" viewBox="0 0 24 24"><path d="M5 6h14v14H5zM5 10h14M9 4v4M15 4v4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-scissors" viewBox="0 0 24 24"><circle cx="6.5" cy="6.5" r="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="6.5" cy="17.5" r="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8.6 8 20 18M8.6 16 20 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+  <symbol id="i-activity" viewBox="0 0 24 24"><path d="M3 12h4l2.5-6 5 13 2.5-7H21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-server" viewBox="0 0 24 24"><rect x="4" y="4.5" width="16" height="6.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="4" y="13" width="16" height="6.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M7.5 7.75h3M7.5 16.25h3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
   <symbol id="i-left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-muted" viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/><path d="m16 9 5 6m0-6-5 6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
