@@ -8,45 +8,49 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-180.png">
-<meta name="theme-color" content="#1c1c1c">
+<meta name="theme-color" content="#0d0f13">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
 </head>
 <body class="status">
-<header>
-  <a href="./" class="button">‹ 回放</a>
-  <strong>狀態</strong>
-  <button id="rescan" style="margin-left:auto">重新掃描</button>
+<header class="topbar">
+  <a class="brand" href="./"><img src="icon-192.png" alt="">攝影機回放</a>
+  <nav class="tabs"><a href="./">回放</a><a href="status.html" class="on" aria-current="page">狀態</a></nav>
 </header>
-<main>
+<div class="page">
+  <div class="page-head">
+    <h1>系統狀態</h1>
+    <span id="updated" class="dim"></span>
+    <button id="rescan">重新掃描</button>
+  </div>
+
+  <div class="kpis">
+    <div class="card kpi"><div class="label">攝影機</div><div class="value" id="kCams">—</div><div class="note" id="kCamsNote"></div></div>
+    <div class="card kpi"><div class="label">錄影片段</div><div class="value" id="kSegs">—</div><div class="note" id="index">讀取中…</div></div>
+    <div class="card kpi"><div class="label">佔用空間</div><div class="value" id="kSize">—</div><div class="note" id="kRange"></div></div>
+    <div class="card kpi"><div class="label">Samba（SMB1）</div><div class="value" id="kSmb">—</div><div class="note" id="smb">讀取中…</div></div>
+  </div>
+
   <section>
-    <h2>攝影機</h2>
-    <div class="scroll"><table>
-      <thead><tr><th>名稱</th><th>最後寫入</th><th>片段數</th><th>佔用空間</th><th>錄影日期</th></tr></thead>
-      <tbody id="cams"></tbody>
-    </table></div>
+    <h3>攝影機</h3>
+    <div class="cams" id="cams"><div class="card empty">讀取中…</div></div>
   </section>
-  <section>
-    <h2>索引</h2>
-    <p id="index">讀取中…</p>
-  </section>
-  <section>
-    <h2>Samba（SMB1）</h2>
-    <p id="smb">讀取中…</p>
-    <div class="scroll"><table>
-      <thead><tr><th>來源</th><th>帳號</th><th>協定</th><th>連線時間</th></tr></thead>
-      <tbody id="sessions"></tbody>
-    </table></div>
-  </section>
-  <section>
-    <h2>連線方式</h2>
-    <ul id="access" class="access">
-      <li>讀取中…</li>
-    </ul>
-  </section>
-  <p id="updated" class="dim"></p>
-</main>
+
+  <div class="two">
+    <section class="card">
+      <h2>SMB 連線</h2>
+      <div class="scroll"><table>
+        <thead><tr><th>來源</th><th>帳號</th><th>協定</th><th>連線時間</th></tr></thead>
+        <tbody id="sessions"></tbody>
+      </table></div>
+    </section>
+    <section class="card">
+      <h2>連線方式</h2>
+      <ul id="access" class="access"><li>讀取中…</li></ul>
+    </section>
+  </div>
+</div>
 <script src="common.js"></script>
 <script src="status.js"></script>
 </body>

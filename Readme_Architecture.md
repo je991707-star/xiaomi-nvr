@@ -160,12 +160,17 @@
 |---|---|
 | `index.html`、`app.js` | 回放頁（首頁） |
 | `status.html`、`status.js` | 狀態頁 |
-| `common.js` | 兩頁共用：登入框（由 JS 插入 `<dialog>`）、`api()`、`health()`、時間函式（NAS 時區）、`appendOnly()` |
-| `style.css` | 兩頁共用的樣式，狀態頁用 `body.status` |
+| `common.js` | 兩頁共用：登入框（由 JS 插入 `<dialog>`）、`api()`、`health()`、時間函式（NAS 時區）、`appendOnly()`、顯示用的 `esc()`／`ago()`／`size()` 與 `STALE`（30 分鐘） |
+| `style.css` | 兩頁共用的樣式：深色主題，顏色都是 `:root` 的 CSS 變數（背景、面板、線條、文字、強調藍、錄影綠、警告橘、錯誤紅）；共用元件有頂列（品牌＋回放／狀態分頁）、`.card`、`.seg` 分段按鈕、`.pill` 狀態標籤；回放頁用 `body.replay`，狀態頁用 `body.status`；寬度 860px 以下側欄移到播放器下方 |
 | `manifest.json`、`icon-180/192/512.png` | PWA |
 
 #### 回放頁
 
+- 版面：左側欄（攝影機清單、月曆、匯出片段、快捷鍵）＋右側（播放器、控制列、時間軸）。圖示是 `index.html` 裡的 inline SVG `<symbol>`，用 `<use href>` 引用，播放／靜音切換時換 `href`。
+- 攝影機清單：`/api/cameras` 每 60 秒更新；每台顯示名稱、「最後寫入 幾分鐘前」，綠點表示 30 分鐘內有寫入、橘點表示超過。點了就切換攝影機。播放器左上角的 OSD 顯示攝影機名稱與目前播放的時間。
+- 月曆：顯示目前日期所在的月份，有錄影的日期下方有綠點、可以點，沒錄影的停用；今天加外框，選中的日期是藍底。上／下個月按鈕只在那個方向還有錄影時可按。下方「前一天／後一天」跳到前後一個有錄影的日期。
+- 「最新」按鈕：跳到最後一個有錄影的日期，最後一段結尾前 60 秒。
+- 時間軸範圍按鈕 10分／1時／6時／24時，和滾輪縮放共用 `setSpan`，目前的範圍會亮起。
 - 兩種時間：`real` 是真實 unix 秒，`pos` 是播放清單位置（`video.currentTime`，空檔已壓縮）。`realToPos`／`posToReal` 用 `/api/cameras/{id}/day/{date}` 的 `start`/`off` 做二分搜尋換算。真實時間落在空檔時，往後跳到下一段開頭；`back` 模式則退到上一段結尾。
 - 播放：hls.js（`Hls.isSupported()`，iOS 17.1 以上靠 ManagedMediaSource 也走這條），`startPosition` 指定起點。沒有 MSE 才退回原生 HLS，但原生 HLS 不支援 TS 裡的 HEVC，只是最後手段。啟動時用 `isTypeSupported('hvc1…')` 檢查，不支援就提示改用 Chrome／Edge／Safari。
 - 時區：所有時間顯示與「當天 00:00」都用 NAS 的時區（`/api/health` 的 `tz`），不依賴瀏覽器時區。`common.js` 用 `Intl.DateTimeFormat(…, {timeZone, hourCycle: 'h23'}).formatToParts` 實作 `ymd(t)`、`hms(t)`（參數都是 unix 秒）、`today()`；`dayStart(date)` 先猜 UTC 午夜，再扣掉那個時刻的時區偏移（算兩次，日光節約切換當天也對）。不認得的時區名稱退回瀏覽器時區。
@@ -173,19 +178,19 @@
 - 快速切換：`loadCam`、`loadDay` 先記下這次的攝影機與日期，每個 `await` 之後檢查 `S.cam`／`S.date` 有沒有變，變了就丟掉這次的結果，不會載錯天。`refreshToday` 也一樣。
 - 今天的片段：每 60 秒（分頁在背景時不做），或 hls.js 重抓到的 EVENT 清單段數和手上的不同時（`LEVEL_UPDATED`），呼叫 `refreshToday`。`appendOnly(舊, 新)` 檢查是否只在尾端新增（前面每段的 `start`、`off` 都沒變）：是就直接換掉；不是（攝影機斷線後補傳了較早的檔，後面每段的播放位置都變了）就記下目前的真實時間與暫停狀態，用新的片段重新載入播放清單，停在同一個真實時間。
 - 快轉佇列：`seekPos` 只記下最新目標，`runSeek` 一次只設一個 `currentTime`，等 `seeked` 後才處理下一個；中間的目標都會被丟掉。等待期間時間軸與時鐘先顯示目標（`targetPos`）。±10 秒／±1 分鐘用播放位置計算，空檔不算時間，連按會累加在目標上。
-- 時間軸（Canvas）：紅線固定在中間；拖曳時只移動畫面，放開才跳過去；沒移動超過 4px 算點一下，直接跳到點的時間；滾輪或雙指縮放 2 分鐘～24 小時，範圍存在 localStorage。刻度間距都整除 86400，所以會對齊 NAS 時區的午夜（`S.dayStart = dayStart(date)`）。shortcut: 日光節約切換當天之後的刻度會偏一小時，NAS 用沒有日光節約的時區（Asia/Taipei）不受影響。
-- 控制：±10 秒、±1 分鐘、播放／暫停、1x/2x/4x/8x、靜音（自動播放規定必須先靜音）、全螢幕（`#player` 用 `requestFullscreen`，iPhone 用 `video.webkitEnterFullscreen`）。
+- 時間軸（Canvas）分兩層：上方細條是整天（NAS 時區 00:00～24:00）的概覽，畫出有錄影的時段、目前可見範圍（藍框）與播放位置；在概覽條上點或拖曳直接對應到整天的位置（`ovTime`）。下方是詳細時間軸，當天以外的區域會變暗。滑鼠停在時間軸上會顯示那個位置的時間（概覽條顯示 時:分，詳細時間軸顯示 時:分:秒 並畫一條直線）。詳細時間軸：紅線固定在中間；拖曳時只移動畫面，放開才跳過去；沒移動超過 4px 算點一下，直接跳到點的時間；滾輪或雙指縮放 2 分鐘～24 小時，範圍存在 localStorage。刻度間距都整除 86400，所以會對齊 NAS 時區的午夜（`S.dayStart = dayStart(date)`）。shortcut: 日光節約切換當天之後的刻度會偏一小時，NAS 用沒有日光節約的時區（Asia/Taipei）不受影響。
+- 控制：±10 秒、±1 分鐘、播放／暫停、最新、1x/2x/4x/8x、時間軸範圍、靜音（自動播放規定必須先靜音）、全螢幕（`#player` 用 `requestFullscreen`，iPhone 用 `video.webkitEnterFullscreen`）。
 - 鍵盤：空白鍵、←/→、Shift+←/→、1~4 倍速、F 全螢幕。焦點在輸入框或登入框時不處理；放開空白鍵時取消按鈕的預設動作，避免同時按到有焦點的按鈕。
-- 匯出：「設為起點／終點」取目前的真實時間，在時間軸上標成藍色範圍。檢查終點在起點之後、不超過 `exportMaxMinutes` 才啟用下載連結（`/api/export?...&t=`，`download` 屬性留空，檔名用伺服器給的攝影機名稱）。
+- 匯出：「設為起點／終點」取目前的真實時間，在時間軸上標成藍色範圍。檢查終點在起點之後、不超過 `exportMaxMinutes` 才啟用下載連結（不能下載的原因或片段長度顯示在按鈕下方）（`/api/export?...&t=`，`download` 屬性留空，檔名用伺服器給的攝影機名稱）。
 - 登入（`common.js`）：`/api/health` 回 `auth: true` 且 localStorage 沒有密碼時，顯示 `<dialog>` 登入框；任何 API 回 401 也會重新顯示，並標示「密碼錯誤」。密碼存在 localStorage 的 `nvr_token`，API 用 Bearer，播放清單與匯出用 `?t=`（伺服器會把 `t` 附到每段網址）。Esc 不能關掉登入框。
 - localStorage：`nvr_token`、`nvr_cam`（上次選的攝影機）、`nvr_span`（時間軸範圍）。
-- 標頭右邊有「狀態」連結到狀態頁。
 
 #### 狀態頁
 - 同時讀 `/api/health`、`/api/cameras`、`/api/smb/status`，每 30 秒更新一次（分頁在背景時不更新）。
-- 攝影機：名稱（有取名時下面附 ID）、最後寫入（幾分鐘前與時間）、片段數、佔用空間、最早～最新錄影日期。超過 30 分鐘沒寫入就顯示橘色 ⚠（攝影機大約每幾分鐘批次上傳一次）。
-- 索引：總片段數、上次掃描時間；「重新掃描」按鈕呼叫 `POST /api/rescan`，等掃描完才更新。
-- Samba：`SMB_ENABLED=false` 時顯示已停用；否則顯示分享名稱、smbd／nmbd 是否執行中，以及 `smbstatus --json` 的 `sessions` 列表（來源 IP、帳號、協定、連線時間）。攝影機只在上傳時連線，所以常常是空的。
+- 上方四張摘要卡：攝影機台數（幾台超過 30 分鐘沒寫入）、錄影片段總數與上次掃描時間、總佔用空間與最早～最新日期、Samba（smbd 與 nmbd 都在跑是「正常」，否則「異常」；`SMB_ENABLED=false` 顯示「已停用」）。
+- 攝影機卡片：名稱（有取名時下面附 ID）、狀態標籤（寫入中／超過 30 分鐘沒寫入，攝影機大約每幾分鐘批次上傳一次）、最後寫入（幾分鐘前與時間）、片段數、佔用空間、最早～最新錄影日期。
+- 「重新掃描」按鈕呼叫 `POST /api/rescan`，等掃描完才更新。
+- SMB 連線卡片：`smbstatus --json` 的 `sessions` 列表（來源 IP、帳號、協定、連線時間）。攝影機只在上傳時連線，所以常常是空的。
 - 從 API 來的文字都先跳脫 HTML 才放進表格。
 - 連線方式：`addrs` 裡不在 172.16.0.0/12（docker bridge）的 IP 視為 macvlan 區網 IP，列成 `http://<IP>:<port>`；沒有的話顯示警告。另外固定說明 Tailscale 用 `tailscale serve --bg http://127.0.0.1:8090`，以及為什麼不能用主機 IP:8090。
 

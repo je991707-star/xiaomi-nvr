@@ -28,15 +28,33 @@ function dayStart(date) {
 }
 // 新的片段清單是否只在尾端新增（播放位置 off 都沒變）
 const appendOnly = (a, b) => b.length >= a.length && a.every((s, i) => b[i].start === s.start && b[i].off === s.off);
+// 顯示用小工具
+const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const STALE = 30 * 60; // 超過 30 分鐘沒寫入就警告（攝影機約每幾分鐘批次上傳一次）
+function ago(t) {
+  const s = Math.max(0, Date.now() / 1000 - t);
+  if (s < 60) return `${Math.floor(s)} 秒前`;
+  if (s < 3600) return `${Math.floor(s / 60)} 分鐘前`;
+  if (s < 86400) return `${Math.floor(s / 3600)} 小時前`;
+  return `${Math.floor(s / 86400)} 天前`;
+}
+function size(b) {
+  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
+  return `${b.toFixed(i > 2 ? 1 : 0)} ${u[i]}`;
+}
+
 const auth = { token: localStorage.getItem('nvr_token') || '' };
 const tq = (sep = '?') => auth.token ? sep + 't=' + encodeURIComponent(auth.token) : '';
 
 document.body.insertAdjacentHTML('beforeend', `
 <dialog id="login">
   <form method="dialog">
-    <p>請輸入密碼（TOKEN）</p>
+    <strong>登入</strong>
+    <p class="dim">請輸入網頁密碼（TOKEN）</p>
     <input id="token" type="password" autocomplete="current-password" required>
-    <button>登入</button>
+    <button class="primary">登入</button>
     <p id="loginErr" class="err" hidden>密碼錯誤</p>
   </form>
 </dialog>`);

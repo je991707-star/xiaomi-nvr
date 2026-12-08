@@ -1,47 +1,49 @@
 'use strict';
 // 狀態頁：攝影機最後寫入、佔用空間、索引、Samba 連線。每 30 秒更新。
-const STALE = 30 * 60; // 超過 30 分鐘沒寫入就警告（攝影機約每幾分鐘批次上傳一次）
-
-const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const fmtTime = t => t ? `${ymd(t)} ${hms(t)}` : '—';
-function ago(t) {
-  const s = Math.max(0, Date.now() / 1000 - t);
-  if (s < 60) return `${Math.floor(s)} 秒前`;
-  if (s < 3600) return `${Math.floor(s / 60)} 分鐘前`;
-  if (s < 86400) return `${Math.floor(s / 3600)} 小時前`;
-  return `${Math.floor(s / 86400)} 天前`;
-}
-function size(b) {
-  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
-  let i = 0;
-  while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
-  return `${b.toFixed(i > 2 ? 1 : 0)} ${u[i]}`;
-}
 
 function showIndex(h) {
-  $('index').textContent = `共 ${h.segments ?? 0} 段，上次掃描 ${fmtTime(h.lastScan)}`;
+  $('kSegs').textContent = (h.segments ?? 0).toLocaleString();
+  $('index').textContent = `上次掃描 ${h.lastScan ? hms(h.lastScan) : '—'}`;
 }
 
 async function refresh() {
   const [h, cams, smb] = await Promise.all([health(), api('/api/cameras'), api('/api/smb/status')]);
   showIndex(h);
+  const list = cams || [], now = Date.now() / 1000;
+  const stale = c => !c.lastWrite || now - c.lastWrite > STALE;
 
-  const now = Date.now() / 1000;
-  $('cams').innerHTML = (cams || []).map(c => {
-    const stale = !c.lastWrite || now - c.lastWrite > STALE;
-    return `<tr>
-      <td>${esc(c.name)}${c.name !== c.id ? `<br><span class="dim">${esc(c.id)}</span>` : ''}</td>
-      <td class="${stale ? 'warn' : 'good'}">${stale ? '⚠ ' : ''}${c.lastWrite ? ago(c.lastWrite) : '從未'}<br><span class="dim">${fmtTime(c.lastWrite)}</span></td>
-      <td>${c.segments}</td>
-      <td>${size(c.bytes)}</td>
-      <td>${esc(c.firstDay || '—')} ～ ${esc(c.lastDay || '—')}</td>
-    </tr>`;
-  }).join('') || '<tr><td colspan="5">還沒有錄影（第一次啟動要等索引掃描完成）</td></tr>';
+  // 摘要
+  const bad = list.filter(stale).length;
+  $('kCams').textContent = list.length;
+  $('kCamsNote').innerHTML = !list.length ? '還沒有錄影' : bad ? `<span class="warn">${bad} 台超過 30 分鐘沒寫入</span>` : '<span class="good">全部正常寫入</span>';
+  $('kSize').textContent = size(list.reduce((n, c) => n + c.bytes, 0));
+  const days = list.flatMap(c => [c.firstDay, c.lastDay]).filter(Boolean).sort();
+  $('kRange').textContent = days.length ? `${days[0]} ～ ${days.at(-1)}` : '';
 
+  // 攝影機卡片
+  $('cams').innerHTML = list.map(c => `<div class="card cam-card">
+      <header>
+        <div><h4>${esc(c.name)}</h4>${c.name !== c.id ? `<span class="dim">${esc(c.id)}</span>` : ''}</div>
+        <span class="pill${stale(c) ? ' warn' : ''}">${stale(c) ? '超過 30 分鐘沒寫入' : '寫入中'}</span>
+      </header>
+      <dl class="meta">
+        <dt>最後寫入</dt><dd>${c.lastWrite ? `${ago(c.lastWrite)}　<span class="dim">${fmtTime(c.lastWrite)}</span>` : '從未'}</dd>
+        <dt>片段數</dt><dd>${c.segments.toLocaleString()}</dd>
+        <dt>佔用空間</dt><dd>${size(c.bytes)}</dd>
+        <dt>錄影日期</dt><dd>${esc(c.firstDay || '—')} ～ ${esc(c.lastDay || '—')}</dd>
+      </dl>
+    </div>`).join('') || '<div class="card empty">還沒有錄影（第一次啟動要等索引掃描完成）</div>';
+
+  // Samba
   const st = (ok, name) => `<span class="${ok ? 'good' : 'warn'}">${name} ${ok ? '執行中' : '未執行'}</span>`;
-  $('smb').innerHTML = !smb ? '讀取失敗'
-    : !smb.enabled ? '已停用（SMB_ENABLED=false）'
-    : `分享 <code>${esc(smb.share)}</code>　${st(smb.smbd, 'smbd')}　${st(smb.nmbd, 'nmbd')}`;
+  if (!smb) { $('kSmb').textContent = '—'; $('smb').textContent = '讀取失敗'; }
+  else if (!smb.enabled) { $('kSmb').innerHTML = '<span class="pill off">已停用</span>'; $('smb').textContent = 'SMB_ENABLED=false'; }
+  else {
+    const ok = smb.smbd && smb.nmbd;
+    $('kSmb').innerHTML = `<span class="pill${ok ? '' : ' bad'}">${ok ? '正常' : '異常'}</span>`;
+    $('smb').innerHTML = `分享 <code>${esc(smb.share)}</code>　${st(smb.smbd, 'smbd')}　${st(smb.nmbd, 'nmbd')}`;
+  }
   const sessions = Object.values(smb?.status?.sessions || {});
   $('sessions').innerHTML = sessions.map(s => `<tr>
       <td>${esc(s.remote_machine)}</td>
