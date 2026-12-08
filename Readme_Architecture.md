@@ -8,6 +8,8 @@
 |---|---|
 | `README.md` | 使用說明：建立 Dockge 堆疊、從舊容器搬家與回復、更新、Tailscale、使用方式 |
 | `TESTING.md` | 測試紀錄（測了什麼、結果、哪些沒測到） |
+| `PRODUCT.md` | 給 Impeccable 設計技能讀的產品說明（使用者、定位、限制、原則），之後的 UI 設計以它為準 |
+| `.impeccable/config.json` | Impeccable 設定（開啟設計檢查 hook）；`.impeccable/config.local.json` 與 `.claude/`（技能、agents、本機 hooks 設定）是本機安裝產物，不進 git，用 `npx impeccable install --providers=claude --scope=project` 重裝 |
 | `Dockerfile` | 映像建置 |
 | `.github/workflows/docker.yml` | GitHub Actions：建置映像並推到 Docker Hub、同步說明頁 |
 | `DOCKERHUB.md` | Docker Hub 說明頁（精簡版 README） |

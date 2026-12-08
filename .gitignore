@@ -4,3 +4,7 @@ test/work/
 # 本機用的專案規則與原始規格，不公開
 CLAUDE.md
 小米攝影機 NAS 回放 規格.md
+
+# 本機工具安裝產物（Impeccable 技能、hooks 設定）
+.claude/
+.impeccable/config.local.json
