@@ -82,9 +82,8 @@ function renderCams() {
   const now = Date.now() / 1000;
   $('camList').innerHTML = S.cams.map(c => {
     const stale = !c.lastWrite || now - c.lastWrite > STALE;
-    return `<li><button data-cam="${esc(c.id)}" class="${c.id === S.cam ? 'on' : ''}" aria-pressed="${c.id === S.cam}">
-      <span class="dot${stale ? ' stale' : ''}" title="${stale ? '超過 30 分鐘沒有新錄影' : '正常寫入中'}"></span>
-      <span><span class="name">${esc(c.name)}</span><span class="sub">${c.lastWrite ? '最後寫入 ' + ago(c.lastWrite) : '從未寫入'}</span></span>
+    return `<li><button data-cam="${esc(c.id)}" class="${c.id === S.cam ? 'on' : ''}" aria-pressed="${c.id === S.cam}" title="最後寫入 ${c.lastWrite ? `${ymd(c.lastWrite)} ${hms(c.lastWrite)}` : '從未'}">
+      <span>${esc(c.name)}</span><span class="sub${stale ? ' warn' : ''}">${c.lastWrite ? ago(c.lastWrite) : '從未寫入'}</span>
     </button></li>`;
   }).join('');
   $('osdCam').textContent = S.cams.find(c => c.id === S.cam)?.name || '';
@@ -235,29 +234,29 @@ function draw() {
   const bot = h - 8, dh = bot - DETAIL;
 
   // 整天概覽條：有錄影的時段、目前可見範圍、播放位置
-  ctx.fillStyle = '#222836';
+  ctx.fillStyle = '#262626';
   ctx.fillRect(OV.pad, OV.y, w - 2 * OV.pad, OV.h);
-  ctx.fillStyle = '#1f8a5a';
+  ctx.fillStyle = '#3f9a63';
   for (const s of S.segs) ctx.fillRect(ovX(s.start), OV.y, Math.max(1, ovX(s.start + s.dur) - ovX(s.start)), OV.h);
   if (S.segs.length) {
     const a = Math.max(OV.pad, ovX(t0)), b = Math.min(w - OV.pad, ovX(t1));
-    ctx.fillStyle = 'rgba(79,140,255,.25)';
+    ctx.fillStyle = 'rgba(255,255,255,.10)';
     ctx.fillRect(a, OV.y - 3, Math.max(2, b - a), OV.h + 6);
-    ctx.strokeStyle = '#4f8cff';
+    ctx.strokeStyle = '#bdbdbd';
     ctx.lineWidth = 1;
     ctx.strokeRect(Math.round(a) + .5, OV.y - 2.5, Math.max(2, Math.round(b - a) - 1), OV.h + 5);
-    ctx.fillStyle = '#ff4d4f';
+    ctx.fillStyle = '#e5484d';
     ctx.fillRect(Math.round(ovX(c)) - 1, OV.y - 3, 2, OV.h + 6);
   }
 
   // 詳細時間軸的底、當天以外的區域
-  ctx.fillStyle = '#10131a';
+  ctx.fillStyle = '#191919';
   ctx.fillRect(0, DETAIL, w, dh);
   ctx.fillStyle = 'rgba(0,0,0,.45)';
   if (t0 < S.dayStart) ctx.fillRect(0, DETAIL, x(S.dayStart), dh);
   if (t1 > S.dayStart + 86400) ctx.fillRect(x(S.dayStart + 86400), DETAIL, w, dh);
 
-  ctx.fillStyle = '#2bb673'; // 有錄影的時段
+  ctx.fillStyle = '#3f9a63'; // 有錄影的時段
   for (let i = Math.max(0, lastIndex('start', t0)); i < S.segs.length && S.segs[i].start < t1; i++) {
     const s = S.segs[i];
     ctx.fillRect(x(s.start), DETAIL + 6, Math.max(1, s.dur / spp + 0.5), dh - 12);
@@ -265,9 +264,9 @@ function draw() {
 
   if (S.inT !== null) { // 匯出範圍
     const a = x(S.inT), b = x(S.outT ?? S.inT);
-    ctx.fillStyle = 'rgba(79,140,255,.32)';
+    ctx.fillStyle = 'rgba(91,141,239,.30)';
     ctx.fillRect(a, DETAIL, Math.max(2, b - a), dh);
-    ctx.fillStyle = '#4f8cff';
+    ctx.fillStyle = '#5b8def';
     ctx.fillRect(a - 1, DETAIL, 2, dh);
     if (S.outT !== null) ctx.fillRect(b - 1, DETAIL, 2, dh);
   }
@@ -275,15 +274,15 @@ function draw() {
   // 刻度（對齊 NAS 時區的午夜）
   const step = STEPS.find(s => s / spp >= 80) || 10800;
   const minor = STEPS.slice().reverse().find(s => s < step && step % s === 0 && s / spp >= 8);
-  ctx.fillStyle = '#5b6375';
+  ctx.fillStyle = '#555';
   if (minor) for (let t = S.dayStart + Math.ceil((t0 - S.dayStart) / minor) * minor; t < t1; t += minor) ctx.fillRect(Math.round(x(t)), DETAIL - 4, 1, 4);
   ctx.font = '11px system-ui, sans-serif';
   ctx.textAlign = 'center';
   for (let t = S.dayStart + Math.ceil((t0 - S.dayStart) / step) * step; t < t1; t += step) {
     const px = Math.round(x(t));
-    ctx.fillStyle = '#5b6375';
+    ctx.fillStyle = '#555';
     ctx.fillRect(px, DETAIL - 8, 1, 8);
-    ctx.fillStyle = '#9aa3b5';
+    ctx.fillStyle = '#9a9a9a';
     const label = hms(t);
     ctx.fillText(step < 60 ? label : label.slice(0, 5), px, DETAIL - 13);
   }
@@ -296,15 +295,15 @@ function draw() {
     if (hover.y >= OV.hit) ctx.fillRect(Math.round(px), DETAIL, 1, dh);
     const label = hover.y < OV.hit ? hms(t).slice(0, 5) : hms(t), tw = ctx.measureText(label).width + 12;
     const lx = clamp(px - tw / 2, 2, w - tw - 2), ly = hover.y < OV.hit ? OV.y + OV.h + 4 : bot - 20;
-    ctx.fillStyle = 'rgba(10,12,16,.9)';
+    ctx.fillStyle = 'rgba(0,0,0,.85)';
     ctx.fillRect(lx, ly, tw, 17);
-    ctx.fillStyle = '#e7e9ee';
+    ctx.fillStyle = '#f2f2f2';
     ctx.fillText(label, lx + tw / 2, ly + 12.5);
   }
 
   // 中央播放位置
   const mx = Math.round(w / 2);
-  ctx.fillStyle = '#ff4d4f';
+  ctx.fillStyle = '#e5484d';
   ctx.fillRect(mx - 1, DETAIL - 2, 2, dh + 2);
   ctx.beginPath();
   ctx.moveTo(mx - 6, DETAIL - 8); ctx.lineTo(mx + 6, DETAIL - 8); ctx.lineTo(mx, DETAIL - 1);
@@ -426,12 +425,12 @@ function updateExport() {
   $('outTime').textContent = fmtMark(S.outT);
   const a = $('download');
   let why = '';
-  if (S.inT === null || S.outT === null) why = '請先設定起點和終點';
+  if (S.inT === null || S.outT === null) why = '播到要的位置，按起點、終點';
   else if (S.outT <= S.inT) why = '終點要在起點之後';
   else if (S.outT - S.inT > S.exportMax * 60) why = `單次最多 ${S.exportMax} 分鐘`;
   a.setAttribute('aria-disabled', why ? 'true' : 'false');
   a.title = why;
-  $('exportHint').textContent = why || `長度 ${Math.round((S.outT - S.inT) / 60 * 10) / 10} 分鐘，無損合併成一個 mp4`;
+  $('exportHint').textContent = why || `共 ${Math.round((S.outT - S.inT) / 60 * 10) / 10} 分鐘`;
   if (why) a.removeAttribute('href');
   else {
     a.href = `/api/export?cam=${encodeURIComponent(S.cam)}&start=${S.inT}&end=${S.outT}${tq('&')}`;

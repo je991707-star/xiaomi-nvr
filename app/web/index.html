@@ -8,57 +8,46 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-180.png">
-<meta name="theme-color" content="#0d0f13">
+<meta name="theme-color" content="#1b1b1b">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
 </head>
 <body class="replay">
 <header class="topbar">
-  <a class="brand" href="./"><img src="icon-192.png" alt="">攝影機回放</a>
+  <a class="brand" href="./">小米攝影機</a>
   <nav class="tabs"><a href="./" class="on" aria-current="page">回放</a><a href="status.html">狀態</a></nav>
 </header>
 
 <div class="layout">
   <aside class="side">
-    <section class="card">
+    <section>
       <h3>攝影機</h3>
       <ul id="camList" class="cam-list" aria-label="攝影機"></ul>
     </section>
 
-    <section class="card">
+    <section>
       <div class="cal-head">
-        <button id="calPrev" class="icon" aria-label="上個月"><svg><use href="#i-left"/></svg></button>
+        <button id="calPrev" class="icon ghost" aria-label="上個月"><svg><use href="#i-left"/></svg></button>
         <strong id="calTitle"></strong>
-        <button id="calNext" class="icon" aria-label="下個月"><svg><use href="#i-right"/></svg></button>
+        <button id="calNext" class="icon ghost" aria-label="下個月"><svg><use href="#i-right"/></svg></button>
       </div>
-      <div id="cal" class="cal" role="grid" aria-label="日期：有錄影的日期可以點選"></div>
+      <div id="cal" class="cal" role="grid" aria-label="日期：亮的日期有錄影"></div>
       <div class="cal-foot">
-        <button id="prevDay" title="前一個有錄影的日期">‹ 前一天</button>
-        <button id="nextDay" title="後一個有錄影的日期">後一天 ›</button>
+        <button id="prevDay" class="ghost" title="前一個有錄影的日期">‹ 前一天</button>
+        <button id="nextDay" class="ghost" title="後一個有錄影的日期">後一天 ›</button>
       </div>
     </section>
 
-    <section class="card export">
-      <h3>匯出片段</h3>
-      <div class="mark"><button id="setIn">設為起點</button><span id="inTime">--:--:--</span></div>
-      <div class="mark"><button id="setOut">設為終點</button><span id="outTime">--:--:--</span></div>
-      <div class="mark">
-        <a id="download" class="button primary" aria-disabled="true"><svg><use href="#i-download"/></svg>下載 mp4</a>
+    <section class="export">
+      <h3>匯出</h3>
+      <div class="mark"><button id="setIn">起點</button><span id="inTime">--:--:--</span></div>
+      <div class="mark"><button id="setOut">終點</button><span id="outTime">--:--:--</span></div>
+      <div class="row">
+        <a id="download" class="button" aria-disabled="true"><svg><use href="#i-download"/></svg>下載 mp4</a>
         <button id="clearRange" class="icon" title="清除起終點" aria-label="清除起終點"><svg><use href="#i-x"/></svg></button>
       </div>
-      <p id="exportHint" class="dim"></p>
-    </section>
-
-    <section class="card keys">
-      <h3>快捷鍵</h3>
-      <dl>
-        <dt>空白</dt><dd>播放／暫停</dd>
-        <dt>← →</dt><dd>±10 秒（Shift ±1 分）</dd>
-        <dt>1–4</dt><dd>1x／2x／4x／8x</dd>
-        <dt>F</dt><dd>全螢幕</dd>
-        <dt>滾輪</dt><dd>縮放時間軸</dd>
-      </dl>
+      <p id="exportHint"></p>
     </section>
   </aside>
 
@@ -72,21 +61,27 @@
     <div class="bar">
       <div class="group">
         <button data-skip="-60" title="Shift+←">−1分</button>
-        <button data-skip="-10" class="icon" title="←" aria-label="倒退 10 秒"><svg><use href="#i-back"/></svg></button>
-        <button id="play" class="icon play" title="空白鍵" aria-label="播放"><svg><use id="playIcon" href="#i-play"/></svg></button>
-        <button data-skip="10" class="icon" title="→" aria-label="快轉 10 秒"><svg><use href="#i-fwd"/></svg></button>
+        <button data-skip="-10" class="icon" title="← 倒退 10 秒" aria-label="倒退 10 秒"><svg><use href="#i-back"/></svg></button>
+        <button id="play" class="icon" title="空白鍵" aria-label="播放"><svg><use id="playIcon" href="#i-play"/></svg></button>
+        <button data-skip="10" class="icon" title="→ 快轉 10 秒" aria-label="快轉 10 秒"><svg><use href="#i-fwd"/></svg></button>
         <button data-skip="60" title="Shift+→">+1分</button>
         <button id="latest" title="跳到最新的錄影">最新</button>
       </div>
       <div class="group">
-        <span class="seg" aria-label="倍速">
+        <span class="label">倍速</span>
+        <span class="seg">
           <button data-rate="1" class="on" title="1">1x</button><button data-rate="2" title="2">2x</button><button data-rate="4" title="3">4x</button><button data-rate="8" title="4">8x</button>
         </span>
-        <span class="seg" aria-label="時間軸範圍">
+      </div>
+      <div class="group">
+        <span class="label">範圍</span>
+        <span class="seg">
           <button data-span="600">10分</button><button data-span="3600">1時</button><button data-span="21600">6時</button><button data-span="86400">24時</button>
         </span>
+      </div>
+      <div class="group right">
         <button id="mute" class="icon" title="靜音" aria-label="靜音"><svg><use id="muteIcon" href="#i-muted"/></svg></button>
-        <button id="full" class="icon" title="F" aria-label="全螢幕"><svg><use href="#i-full"/></svg></button>
+        <button id="full" class="icon" title="F 全螢幕" aria-label="全螢幕"><svg><use href="#i-full"/></svg></button>
       </div>
     </div>
 

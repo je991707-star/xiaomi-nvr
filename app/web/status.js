@@ -4,7 +4,7 @@ const fmtTime = t => t ? `${ymd(t)} ${hms(t)}` : '—';
 
 function showIndex(h) {
   $('kSegs').textContent = (h.segments ?? 0).toLocaleString();
-  $('index').textContent = `上次掃描 ${h.lastScan ? hms(h.lastScan) : '—'}`;
+  $('index').textContent = h.lastScan ? hms(h.lastScan) : '—';
 }
 
 async function refresh() {
@@ -12,38 +12,35 @@ async function refresh() {
   showIndex(h);
   const list = cams || [], now = Date.now() / 1000;
   const stale = c => !c.lastWrite || now - c.lastWrite > STALE;
+  const smbBad = smb && smb.enabled && !(smb.smbd && smb.nmbd);
 
-  // 摘要
-  const bad = list.filter(stale).length;
+  // 標題直接說結論
+  const bad = list.filter(stale);
+  const problems = [
+    !list.length && '還沒有錄影',
+    bad.length && (list.length === 1 ? `攝影機已經 ${ago(bad[0].lastWrite).replace('前', '')}沒有寫入` : `${bad.length} 台攝影機超過 30 分鐘沒有寫入`),
+    smbBad && 'Samba 沒有在執行',
+  ].filter(Boolean);
+  $('summary').textContent = problems.join('，') || '一切正常';
+  $('summary').className = problems.length ? 'warn' : '';
+
   $('kCams').textContent = list.length;
-  $('kCamsNote').innerHTML = !list.length ? '還沒有錄影' : bad ? `<span class="warn">${bad} 台超過 30 分鐘沒寫入</span>` : '<span class="good">全部正常寫入</span>';
   $('kSize').textContent = size(list.reduce((n, c) => n + c.bytes, 0));
   const days = list.flatMap(c => [c.firstDay, c.lastDay]).filter(Boolean).sort();
-  $('kRange').textContent = days.length ? `${days[0]} ～ ${days.at(-1)}` : '';
+  $('kRange').textContent = days.length ? `${days[0].slice(5)} ～ ${days.at(-1).slice(5)}` : '—';
 
-  // 攝影機卡片
-  $('cams').innerHTML = list.map(c => `<div class="card cam-card">
-      <header>
-        <div><h4>${esc(c.name)}</h4>${c.name !== c.id ? `<span class="dim">${esc(c.id)}</span>` : ''}</div>
-        <span class="pill${stale(c) ? ' warn' : ''}">${stale(c) ? '超過 30 分鐘沒寫入' : '寫入中'}</span>
-      </header>
-      <dl class="meta">
-        <dt>最後寫入</dt><dd>${c.lastWrite ? `${ago(c.lastWrite)}　<span class="dim">${fmtTime(c.lastWrite)}</span>` : '從未'}</dd>
-        <dt>片段數</dt><dd>${c.segments.toLocaleString()}</dd>
-        <dt>佔用空間</dt><dd>${size(c.bytes)}</dd>
-        <dt>錄影日期</dt><dd>${esc(c.firstDay || '—')} ～ ${esc(c.lastDay || '—')}</dd>
-      </dl>
-    </div>`).join('') || '<div class="card empty">還沒有錄影（第一次啟動要等索引掃描完成）</div>';
+  $('cams').innerHTML = list.map(c => `<tr>
+      <td>${esc(c.name)}${c.name !== c.id ? ` <span class="dim">${esc(c.id)}</span>` : ''}</td>
+      <td class="${stale(c) ? 'warn' : ''}">${c.lastWrite ? `${ago(c.lastWrite)} <span class="dim">${fmtTime(c.lastWrite)}</span>` : '從未'}</td>
+      <td class="num">${c.segments.toLocaleString()}</td>
+      <td class="num">${size(c.bytes)}</td>
+      <td>${esc(c.firstDay || '—')} ～ ${esc(c.lastDay || '—')}</td>
+    </tr>`).join('') || '<tr><td colspan="5" class="dim">還沒有錄影（第一次啟動要等索引掃描完成）</td></tr>';
 
-  // Samba
-  const st = (ok, name) => `<span class="${ok ? 'good' : 'warn'}">${name} ${ok ? '執行中' : '未執行'}</span>`;
-  if (!smb) { $('kSmb').textContent = '—'; $('smb').textContent = '讀取失敗'; }
-  else if (!smb.enabled) { $('kSmb').innerHTML = '<span class="pill off">已停用</span>'; $('smb').textContent = 'SMB_ENABLED=false'; }
-  else {
-    const ok = smb.smbd && smb.nmbd;
-    $('kSmb').innerHTML = `<span class="pill${ok ? '' : ' bad'}">${ok ? '正常' : '異常'}</span>`;
-    $('smb').innerHTML = `分享 <code>${esc(smb.share)}</code>　${st(smb.smbd, 'smbd')}　${st(smb.nmbd, 'nmbd')}`;
-  }
+  const st = (ok, name) => `<span class="${ok ? 'good' : 'bad'}">${name} ${ok ? '執行中' : '沒有執行'}</span>`;
+  $('smb').innerHTML = !smb ? '讀取失敗'
+    : !smb.enabled ? '已停用（SMB_ENABLED=false）'
+    : `分享 <code>${esc(smb.share)}</code>，${st(smb.smbd, 'smbd')}，${st(smb.nmbd, 'nmbd')}`;
   const sessions = Object.values(smb?.status?.sessions || {});
   $('sessions').innerHTML = sessions.map(s => `<tr>
       <td>${esc(s.remote_machine)}</td>
@@ -53,7 +50,7 @@ async function refresh() {
     </tr>`).join('') || '<tr><td colspan="4" class="dim">目前沒有連線（攝影機只在上傳時才會連線）</td></tr>';
 
   showAccess(smb);
-  $('updated').textContent = `更新於 ${hms(now)}，每 30 秒自動更新`;
+  $('updated').textContent = `${hms(now)} 更新，每 30 秒自動更新`;
 }
 
 // docker bridge 的 IP 在 172.16.0.0/12，其餘視為 macvlan 的區網 IP
