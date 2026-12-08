@@ -90,7 +90,7 @@ function renderCams() {
   $('camBtn').title = $('camBtn').ariaLabel = `攝影機：${name}`;
   const stale = S.cams.filter(c => !c.lastWrite || now - c.lastWrite > STALE).length;
   $('statusDot').classList.toggle('warn', stale > 0);
-  $('statusLink').title = $('statusLink').ariaLabel = stale ? `狀態：${stale} 台攝影機超過 30 分鐘沒有寫入` : '狀態：正常';
+  $('statusLink').title = $('statusLink').ariaLabel = $('statusDot').title = stale ? `狀態：${stale} 台攝影機超過 30 分鐘沒有寫入` : '狀態：攝影機都有在寫入';
 }
 async function refreshCams() {
   if (document.hidden) return;
@@ -155,12 +155,13 @@ async function loadDay(date, atReal) {
   if (S.hls) { S.hls.destroy(); S.hls = null; }
   S.motion = [];
   renderEvents(null);
-  if (!d) { S.segs = []; msg(i < 0 ? '這天沒有錄影' : '讀取失敗'); draw(); return; }
+  if (!d) { S.segs = []; msg(i < 0 ? '這天沒有錄影' : '這天的錄影讀取失敗，請重新整理頁面'); draw(); return; }
   msg('');
   S.segs = d.segments;
   S.dayStart = dayStart(date); // NAS 時區的 00:00
   const last = S.segs.at(-1);
-  const r = atReal ?? (date === today() ? last.start + last.dur - 60 : S.segs[0].start);
+  // 今天或最後一個有錄影的日期：從最新的錄影開始（結尾前 60 秒）；其他日期從第一段開始
+  const r = atReal ?? (date === today() || date === S.days.at(-1) ? last.start + last.dur - 60 : S.segs[0].start);
   startPlayer(realToPos(r));
   loadMotion();
 }
@@ -177,14 +178,22 @@ async function loadMotion() {
 const thumbUrl = (t, w) => `/api/thumb/${encodeURIComponent(S.cam)}/${Math.round(t)}.jpg?w=${w}${tq('&')}`;
 function renderEvents(m) {
   $('motionCount').textContent = m ? m.events.length : '';
-  $('motionInfo').textContent = !m ? '' : !m.enabled ? '變動偵測已關閉（MOTION_ENABLED=false）'
+  $('motionInfo').textContent = !m ? '' : !m.enabled ? '變動偵測已關閉（可在 .env 開啟）'
     : m.analyzed < m.total ? `分析中：${m.analyzed} / ${m.total} 段` : m.events.length ? '' : '這天沒有偵測到變動';
-  $('events').innerHTML = (m?.events || []).map((e, i) => `<li><button data-ev="${i}">
+  let hour = '';
+  $('events').innerHTML = (m?.events || []).map((e, i) => (hms(e.start).slice(0, 2) !== hour ? `<li class="hr">${hour = hms(e.start).slice(0, 2)}:00</li>` : '') + `<li><button data-ev="${i}">
       <img loading="lazy" src="${thumbUrl(e.peak, 160)}" alt="">
       <span><span class="t">${hms(e.start)}</span><br><span class="d">${fmtDur(e.end - e.start)}</span></span>
     </button></li>`).join('');
   curEvent = -1;
 }
+// 打開變動面板時，捲到目前播放時間附近的事件
+$('eventsPop').addEventListener('toggle', e => {
+  if (e.newState !== 'open') return;
+  $('eventsPop').style.setProperty('--head', $('eventsPop').querySelector('.sticky').offsetHeight + 'px');
+  const r = nowReal(), i = Math.max(0, S.motion.findLastIndex(ev => ev.start <= r));
+  $('events').querySelector(`[data-ev="${i}"]`)?.scrollIntoView({ block: 'center' });
+});
 const fmtDur = s => s < 60 ? `${Math.round(s)} 秒` : `${Math.floor(s / 60)} 分 ${Math.round(s % 60)} 秒`;
 $('events').onclick = e => { const b = e.target.closest('[data-ev]'); if (b) seekReal(S.motion[b.dataset.ev].start); };
 // 清單上標出目前播放到的事件
@@ -242,7 +251,8 @@ $('mdSens').oninput = () => { $('mdSensVal').textContent = $('mdSens').value; };
 $('mdClear').onclick = () => { mask = '0'.repeat(mask.length); paintGrid(); };
 $('motionDlg').addEventListener('close', async () => {
   if ($('motionDlg').returnValue !== 'save') return;
-  await api(`/api/cameras/${encodeURIComponent(S.cam)}/motion-settings`, { method: 'PUT', body: JSON.stringify({ sensitivity: Number($('mdSens').value), mask }) });
+  try { await api(`/api/cameras/${encodeURIComponent(S.cam)}/motion-settings`, { method: 'PUT', body: JSON.stringify({ sensitivity: Number($('mdSens').value), mask }) }); }
+  catch { msg('設定沒有存成功，請再試一次'); setTimeout(() => msg(''), 5000); return; }
   loadMotion();
 });
 
@@ -255,7 +265,8 @@ function startPlayer(pos, paused = false) {
     h.on(Hls.Events.ERROR, (_, e) => {
       if (!e.fatal) return;
       if (e.type === Hls.ErrorTypes.MEDIA_ERROR && !recovered) { recovered = true; h.recoverMediaError(); return; }
-      msg(/codec|Codec|bufferAdd/.test(e.details) ? '這個瀏覽器不支援 H.265（HEVC），請改用 Chrome / Edge / Safari' : '播放錯誤：' + e.details);
+      console.warn('hls', e.type, e.details);
+      msg(/codec|Codec|bufferAdd/.test(e.details) ? '這個瀏覽器不支援 H.265（HEVC），請改用 Chrome / Edge / Safari' : '這段錄影播放失敗，請重新整理頁面；一直發生的話到狀態頁看 NAS 是否正常');
     });
     // hls.js 重抓到的今天清單段數和手上的不同 → 馬上更新片段（可能是補傳了較早的檔）
     h.on(Hls.Events.LEVEL_UPDATED, (_, e) => { if (e.details.live && e.details.fragments.length !== S.segs.length) refreshToday(); });
@@ -266,7 +277,7 @@ function startPlayer(pos, paused = false) {
     video.src = src; // shortcut: 原生 HLS 不支援 TS 裡的 HEVC，只是最後手段
     video.addEventListener('loadedmetadata', () => { video.currentTime = pos; }, { once: true });
   } else {
-    msg('這個瀏覽器無法播放 HLS');
+    msg('這個瀏覽器不能播放錄影，請改用 Chrome / Edge / Safari');
     return;
   }
   video.addEventListener('canplay', () => { if (!seekBusy) S.targetPos = null; }, { once: true });
@@ -325,7 +336,7 @@ function draw() {
   ctx.clearRect(0, 0, w, h);
   const c = center(), spp = span / w, t0 = c - span / 2, t1 = t0 + span;
   const x = t => (t - t0) / spp;
-  const PH = 1.5 * R, TY = 1.875 * R, TH = 4.5 * R; // 上方時間標籤、時間軌（約 72px）
+  const PH = 1.5 * R, TY = 1.75 * R, TH = 4.5 * R; // 上方時間標籤、時間軌（約 72px）；下方刻度文字，畫布共 7.5rem
   const mono = '"SF Mono", ui-monospace, Consolas, monospace';
 
   // 時間軌：底、當天以外變暗、有錄影的時段（相鄰的片段合成一塊）
@@ -371,7 +382,7 @@ function draw() {
   for (let t = S.dayStart + Math.ceil((t0 - S.dayStart) / step) * step; t <= t1; t += step) {
     const label = step < 60 ? hms(t) : hms(t).slice(0, 5), tw = ctx.measureText(label).width;
     ctx.textAlign = 'left';
-    ctx.fillText(label, clamp(x(t) - tw / 2, 2, w - tw - 2), TY + TH + 1.375 * R);
+    ctx.fillText(label, clamp(x(t) - tw / 2, 2, w - tw - 2), TY + TH + 1.125 * R);
   }
 
   // 中央播放位置：紅線＋上方紅色時間標籤；滑鼠所在的時間用深色標籤
@@ -517,7 +528,21 @@ function updateExport() {
 $('setIn').onclick = () => { S.inT = Math.floor(nowReal()); updateExport(); };
 $('setOut').onclick = () => { S.outT = Math.ceil(nowReal()); updateExport(); };
 $('clearRange').onclick = () => { S.inT = S.outT = null; updateExport(); };
-$('download').addEventListener('click', () => { msg('匯出中，合併完成後瀏覽器會開始下載（同一時間只能匯出一段）'); setTimeout(() => msg(''), 8000); });
+// 先用 HEAD 等伺服器合併完（結果會暫存 10 分鐘），成功才真的下載；失敗就說原因
+$('download').addEventListener('click', async e => {
+  e.preventDefault();
+  const a = $('download');
+  if (a.getAttribute('aria-disabled') === 'true' || a.dataset.busy) return;
+  const url = a.href;
+  a.dataset.busy = '1';
+  msg('匯出中：正在合併片段，完成後會自動開始下載');
+  const r = await fetch(url, { method: 'HEAD' }).catch(() => null);
+  delete a.dataset.busy;
+  if (r?.ok) { msg(''); location.href = url; return; }
+  const why = !r ? '連不到 NAS，請確認網路連線' : { 400: '範圍不正確（終點要在起點之後，且不能超過單次上限）', 404: '這段時間沒有錄影', 429: '已經有另一段在匯出，請等它完成再試' }[r.status] || '伺服器合併失敗，請稍後再試；一直失敗的話到狀態頁看 NAS 是否正常';
+  msg('匯出失敗：' + why);
+  setTimeout(() => msg(''), 8000);
+});
 
 updateExport();
-init().catch(e => msg('載入失敗：' + e.message));
+init().catch(e => { console.warn(e); msg('連不到 NAS，請確認網路連線後重新整理頁面'); });

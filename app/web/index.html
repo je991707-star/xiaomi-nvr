@@ -54,8 +54,11 @@
 </div>
 
 <div id="eventsPop" class="pop right motion" popover>
-  <div class="sec-head"><h3>變動事件</h3><button id="motionSet" class="ghost" title="靈敏度與忽略區域">設定</button></div>
-  <p id="motionInfo" class="dim"></p>
+  <div class="sticky">
+    <div class="sec-head"><h3>變動事件</h3><button id="motionSet" class="ghost" title="靈敏度與忽略區域">設定</button></div>
+    <p class="keys">按 , ／ . 跳到上一個／下一個變動</p>
+    <p id="motionInfo" class="dim"></p>
+  </div>
   <ul id="events" class="events" aria-label="變動事件"></ul>
 </div>
 
@@ -85,7 +88,7 @@
       <button data-skip="30" class="skip" title="快轉 30 秒（Shift+→）" aria-label="快轉 30 秒"><svg><use href="#i-cw"/></svg><span>30</span></button>
     </div>
     <span class="seg rate">
-      <button data-rate="1" class="on" title="1">1×</button><button data-rate="2" title="2">2×</button><button data-rate="4" title="3">4×</button><button data-rate="8" title="4">8×</button>
+      <button data-rate="1" class="on" title="1 倍速（鍵 1）">1×</button><button data-rate="2" title="2 倍速（鍵 2）">2×</button><button data-rate="4" title="4 倍速（鍵 3）">4×</button><button data-rate="8" title="8 倍速（鍵 4）">8×</button>
     </span>
   </div>
 </main>
@@ -95,12 +98,12 @@
     <strong>變動偵測設定 <span id="mdCam" class="dim"></span></strong>
     <p class="dim">點或拖曳格子：深色的格子不偵測（例如畫面上的時間戳、會搖動的樹）。畫面是目前播放的時間。</p>
     <div class="mask-wrap"><img id="mdImg" alt=""><div id="mdGrid" class="mask-grid"></div></div>
-    <label class="sens">靈敏度 <input id="mdSens" type="range" min="1" max="10" step="1"> <span id="mdSensVal"></span></label>
+    <label class="sens">靈敏度 <small>低（誤報少）</small><input id="mdSens" type="range" min="1" max="10" step="1"><small>高（小動作也抓）</small> <output id="mdSensVal"></output></label>
     <div class="row">
       <button type="button" id="mdClear" class="ghost">全部偵測</button>
       <span class="spacer"></span>
       <button value="cancel">取消</button>
-      <button id="mdSave" value="save">儲存</button>
+      <button id="mdSave" value="save" class="primary">儲存</button>
     </div>
   </form>
 </dialog>
