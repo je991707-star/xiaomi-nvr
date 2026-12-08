@@ -2,7 +2,7 @@
 // 回放頁。時間有兩種：real = 真實 unix 秒；pos = 當天播放清單裡的位置（空檔已壓縮，= video.currentTime）。
 const video = $('video'), cv = $('timeline'), ctx = cv.getContext('2d');
 const S = {
-  cam: '', cams: [], days: [], date: '', segs: [], dayStart: 0, calMonth: '',
+  cam: '', cams: [], days: [], date: '', segs: [], dayStart: 0, calMonth: '', motion: [],
   hls: null, exportMax: 180, inT: null, outT: null,
   targetPos: null, // 快轉中（還沒 seeked）的目標，畫面先顯示它
 };
@@ -145,6 +145,8 @@ async function loadDay(date, atReal) {
   const d = await api(`/api/cameras/${encodeURIComponent(cam)}/day/${date}`);
   if (S.date !== date || S.cam !== cam) return; // 等待期間已切到別天／別台，這次的結果作廢
   if (S.hls) { S.hls.destroy(); S.hls = null; }
+  S.motion = [];
+  renderEvents(null);
   if (!d) { S.segs = []; msg(i < 0 ? '這天沒有錄影' : '讀取失敗'); draw(); return; }
   msg('');
   S.segs = d.segments;
@@ -152,7 +154,91 @@ async function loadDay(date, atReal) {
   const last = S.segs.at(-1);
   const r = atReal ?? (date === today() ? last.start + last.dur - 60 : S.segs[0].start);
   startPlayer(realToPos(r));
+  loadMotion();
 }
+
+// ---------- 變動事件 ----------
+async function loadMotion() {
+  const cam = S.cam, date = S.date;
+  const m = await api(`/api/cameras/${encodeURIComponent(cam)}/motion/${date}`).catch(() => null);
+  if (!m || S.cam !== cam || S.date !== date) return;
+  S.motion = m.events;
+  renderEvents(m);
+  draw();
+}
+const thumbUrl = (t, w) => `/api/thumb/${encodeURIComponent(S.cam)}/${Math.round(t)}.jpg?w=${w}${tq('&')}`;
+function renderEvents(m) {
+  $('motionCount').textContent = m ? m.events.length : '';
+  $('motionInfo').textContent = !m ? '' : !m.enabled ? '變動偵測已關閉（MOTION_ENABLED=false）'
+    : m.analyzed < m.total ? `分析中：${m.analyzed} / ${m.total} 段` : m.events.length ? '' : '這天沒有偵測到變動';
+  $('events').innerHTML = (m?.events || []).map((e, i) => `<li><button data-ev="${i}">
+      <img loading="lazy" src="${thumbUrl(e.peak, 160)}" alt="">
+      <span><span class="t">${hms(e.start)}</span><br><span class="d">${fmtDur(e.end - e.start)}</span></span>
+    </button></li>`).join('');
+  curEvent = -1;
+}
+const fmtDur = s => s < 60 ? `${Math.round(s)} 秒` : `${Math.floor(s / 60)} 分 ${Math.round(s % 60)} 秒`;
+$('events').onclick = e => { const b = e.target.closest('[data-ev]'); if (b) seekReal(S.motion[b.dataset.ev].start); };
+// 清單上標出目前播放到的事件
+let curEvent = -1;
+function markEvent() {
+  const r = nowReal(), i = S.motion.findIndex(e => r >= e.start && r <= e.end);
+  if (i === curEvent) return;
+  $('events').querySelector('.on')?.classList.remove('on');
+  const b = $('events').querySelector(`[data-ev="${i}"]`);
+  if (b) { b.classList.add('on'); b.scrollIntoView({ block: 'nearest' }); }
+  curEvent = i;
+}
+function jumpMotion(dir) {
+  const r = nowReal();
+  const e = dir > 0 ? S.motion.find(e => e.start > r + 1) : S.motion.findLast(e => e.start < r - 2);
+  if (e) seekReal(e.start);
+  else { msg(dir > 0 ? '後面沒有變動了' : '前面沒有變動了'); setTimeout(() => msg(''), 1500); }
+}
+$('prevMotion').onclick = () => jumpMotion(-1);
+$('nextMotion').onclick = () => jumpMotion(1);
+
+// 設定：靈敏度與忽略格（16x9），畫面用目前播放的時間
+let mask = '';
+const paintGrid = () => $('mdGrid').querySelectorAll('div').forEach((d, i) => d.classList.toggle('off', mask[i] === '1'));
+$('motionSet').onclick = async () => {
+  const st = await api(`/api/cameras/${encodeURIComponent(S.cam)}/motion-settings`);
+  if (!st) return;
+  mask = st.mask;
+  $('mdCam').textContent = S.cams.find(c => c.id === S.cam)?.name || S.cam;
+  $('mdImg').src = S.segs.length ? thumbUrl(nowReal(), 640) : '';
+  $('mdGrid').innerHTML = '<div></div>'.repeat(st.cols * st.rows);
+  paintGrid();
+  $('mdSens').value = st.sensitivity;
+  $('mdSensVal').textContent = st.sensitivity;
+  $('motionDlg').showModal();
+};
+let painting = null; // 拖曳時統一設成第一格切換後的值
+$('mdGrid').addEventListener('pointerdown', e => {
+  const i = [...$('mdGrid').children].indexOf(e.target);
+  if (i < 0) return;
+  painting = mask[i] === '1' ? '0' : '1';
+  $('mdGrid').setPointerCapture(e.pointerId);
+  paintAt(e);
+});
+$('mdGrid').addEventListener('pointermove', e => { if (painting) paintAt(e); });
+$('mdGrid').addEventListener('pointerup', () => { painting = null; });
+function paintAt(e) {
+  const r = $('mdGrid').getBoundingClientRect();
+  const x = Math.floor((e.clientX - r.left) / r.width * 16), y = Math.floor((e.clientY - r.top) / r.height * 9);
+  if (x < 0 || x > 15 || y < 0 || y > 8) return;
+  const i = y * 16 + x;
+  if (mask[i] === painting) return;
+  mask = mask.slice(0, i) + painting + mask.slice(i + 1);
+  paintGrid();
+}
+$('mdSens').oninput = () => { $('mdSensVal').textContent = $('mdSens').value; };
+$('mdClear').onclick = () => { mask = '0'.repeat(mask.length); paintGrid(); };
+$('motionDlg').addEventListener('close', async () => {
+  if ($('motionDlg').returnValue !== 'save') return;
+  await api(`/api/cameras/${encodeURIComponent(S.cam)}/motion-settings`, { method: 'PUT', body: JSON.stringify({ sensitivity: Number($('mdSens').value), mask }) });
+  loadMotion();
+});
 
 function startPlayer(pos, paused = false) {
   const src = `/hls/${encodeURIComponent(S.cam)}/${S.date}.m3u8${tq()}`;
@@ -194,8 +280,13 @@ async function refreshToday() {
   const d = await api(`/api/cameras/${encodeURIComponent(cam)}/day/${date}`).catch(() => null);
   if (!d || S.cam !== cam || S.date !== date) return;
   applySegments(d.segments);
+  loadMotion();
 }
-setInterval(() => { if (!document.hidden) refreshToday(); }, 60000);
+setInterval(() => {
+  if (document.hidden) return;
+  if (S.date === today()) refreshToday();
+  else if ($('motionInfo').textContent.startsWith('分析中')) loadMotion();
+}, 60000);
 
 // 只在尾端新增 → 直接換掉；攝影機補傳了較早的檔 → 後面每段的播放位置都變了，
 // 重新載入播放清單，停在同一個真實時間（維持暫停狀態）
@@ -260,6 +351,12 @@ function draw() {
   for (let i = Math.max(0, lastIndex('start', t0)); i < S.segs.length && S.segs[i].start < t1; i++) {
     const s = S.segs[i];
     ctx.fillRect(x(s.start), DETAIL + 6, Math.max(1, s.dur / spp + 0.5), dh - 12);
+  }
+
+  ctx.fillStyle = '#e8913a'; // 變動事件：詳細時間軸的下緣、概覽條下方
+  for (const e of S.motion) {
+    if (e.end >= t0 && e.start <= t1) ctx.fillRect(x(e.start), bot - 12, Math.max(2, (e.end - e.start) / spp), 6);
+    ctx.fillRect(ovX(e.start), OV.y + OV.h + 1, Math.max(1, ovX(e.end) - ovX(e.start)), 3);
   }
 
   if (S.inT !== null) { // 匯出範圍
@@ -368,6 +465,7 @@ new ResizeObserver(draw).observe(cv);
 
 let raf = 0;
 const loop = () => { draw(); raf = video.paused ? 0 : requestAnimationFrame(loop); };
+video.addEventListener('timeupdate', markEvent);
 const setPlayIcon = playing => { $('playIcon').setAttribute('href', playing ? '#i-pause' : '#i-play'); $('play').setAttribute('aria-label', playing ? '暫停' : '播放'); };
 video.addEventListener('play', () => { setPlayIcon(true); if (!raf) loop(); });
 video.addEventListener('pause', () => { setPlayIcon(false); draw(); });
@@ -402,13 +500,15 @@ $('prevDay').onclick = () => loadDay(S.days.filter(d => d < S.date).at(-1));
 $('nextDay').onclick = () => loadDay(S.days.find(d => d > S.date));
 
 document.addEventListener('keydown', e => {
-  if (e.target.matches('input, select, textarea') || e.ctrlKey || e.metaKey || e.altKey || $('login').open) return;
+  if (e.target.matches('input, select, textarea') || e.ctrlKey || e.metaKey || e.altKey || $('login').open || $('motionDlg').open) return;
   const k = e.key;
   if (k === ' ') togglePlay();
   else if (k === 'ArrowLeft') skip(e.shiftKey ? -60 : -10);
   else if (k === 'ArrowRight') skip(e.shiftKey ? 60 : 10);
   else if ('1234'.includes(k) && k.length === 1) setRate([1, 2, 4, 8][k - 1]);
   else if (k === 'f' || k === 'F') toggleFull();
+  else if (k === ',') jumpMotion(-1);
+  else if (k === '.') jumpMotion(1);
   else return;
   e.preventDefault();
 });

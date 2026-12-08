@@ -39,6 +39,12 @@
       </div>
     </section>
 
+    <section class="motion">
+      <div class="sec-head"><h3>變動 <span id="motionCount" class="dim"></span></h3><button id="motionSet" class="ghost" title="靈敏度與忽略區域">設定</button></div>
+      <p id="motionInfo" class="dim"></p>
+      <ul id="events" class="events" aria-label="變動事件"></ul>
+    </section>
+
     <section class="export">
       <h3>匯出</h3>
       <div class="mark"><button id="setIn">起點</button><span id="inTime">--:--:--</span></div>
@@ -66,6 +72,8 @@
         <button data-skip="10" class="icon" title="→ 快轉 10 秒" aria-label="快轉 10 秒"><svg><use href="#i-fwd"/></svg></button>
         <button data-skip="60" title="Shift+→">+1分</button>
         <button id="latest" title="跳到最新的錄影">最新</button>
+        <button id="prevMotion" title=", 上一個變動">‹ 變動</button>
+        <button id="nextMotion" title=". 下一個變動">變動 ›</button>
       </div>
       <div class="group">
         <span class="label">倍速</span>
@@ -88,6 +96,21 @@
     <canvas id="timeline" aria-label="時間軸：上方細條是整天，下方可拖曳、點一下跳過去、滾輪縮放"></canvas>
   </main>
 </div>
+
+<dialog id="motionDlg">
+  <form method="dialog" class="motion-form">
+    <strong>變動偵測設定 <span id="mdCam" class="dim"></span></strong>
+    <p class="dim">點或拖曳格子：深色的格子不偵測（例如畫面上的時間戳、會搖動的樹）。畫面是目前播放的時間。</p>
+    <div class="mask-wrap"><img id="mdImg" alt=""><div id="mdGrid" class="mask-grid"></div></div>
+    <label class="sens">靈敏度 <input id="mdSens" type="range" min="1" max="10" step="1"> <span id="mdSensVal"></span></label>
+    <div class="row">
+      <button type="button" id="mdClear" class="ghost">全部偵測</button>
+      <span class="spacer"></span>
+      <button value="cancel">取消</button>
+      <button id="mdSave" value="save">儲存</button>
+    </div>
+  </form>
+</dialog>
 
 <svg hidden xmlns="http://www.w3.org/2000/svg">
   <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></symbol>

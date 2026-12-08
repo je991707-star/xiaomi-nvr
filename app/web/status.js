@@ -8,7 +8,7 @@ function showIndex(h) {
 }
 
 async function refresh() {
-  const [h, cams, smb] = await Promise.all([health(), api('/api/cameras'), api('/api/smb/status')]);
+  const [h, cams, smb, mo] = await Promise.all([health(), api('/api/cameras'), api('/api/smb/status'), api('/api/motion/status').catch(() => null)]);
   showIndex(h);
   const list = cams || [], now = Date.now() / 1000;
   const stale = c => !c.lastWrite || now - c.lastWrite > STALE;
@@ -25,6 +25,8 @@ async function refresh() {
   $('summary').className = problems.length ? 'warn' : '';
 
   $('kCams').textContent = list.length;
+  $('kMotion').textContent = !mo ? '—' : !mo.enabled ? '關閉' : mo.queued ? `還有 ${mo.queued.toLocaleString()} 段` : '完成';
+  $('kMotion').title = mo?.enabled ? `已分析 ${mo.analyzed.toLocaleString()} 段，${mo.workers} 個 worker` : '';
   $('kSize').textContent = size(list.reduce((n, c) => n + c.bytes, 0));
   const days = list.flatMap(c => [c.firstDay, c.lastDay]).filter(Boolean).sort();
   $('kRange').textContent = days.length ? `${days[0].slice(5)} ～ ${days.at(-1).slice(5)}` : '—';

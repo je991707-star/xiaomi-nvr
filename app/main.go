@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"embed"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"log"
 	"net"
@@ -37,7 +38,8 @@ type server struct {
 	exportMu  sync.Mutex
 	exports   map[string]*exportJob // key: cam|start|end
 	runExport func(ctx context.Context, list, out string) error
-	segSem    chan struct{} // /seg 同時執行的 ffmpeg 數量上限
+	segSem    chan struct{} // /seg、縮圖同時執行的 ffmpeg 數量上限
+	motion    *Motion       // nil = MOTION_ENABLED=false
 	tmpDir    string
 }
 
@@ -63,6 +65,10 @@ func main() {
 		segSem:    make(chan struct{}, segMax),
 		tmpDir:    tmp,
 	}
+	if env("MOTION_ENABLED", "true") == "true" {
+		s.motion = NewMotion(filepath.Join(dataDir, "motion"), s.idx, envPositiveInt("MOTION_WORKERS", 2))
+		go s.motion.Run(context.Background())
+	}
 	if s.token == "" {
 		log.Printf("警告：TOKEN 沒有設定，網頁與 API 不需要密碼")
 	}
@@ -76,7 +82,11 @@ func main() {
 	}()
 
 	addr := env("LISTEN", ":8080")
-	log.Printf("影片服務啟動 %s，時區 %s，掃描間隔 %v，片段轉封裝上限 %d", addr, tzName(), rescan, segMax)
+	motionInfo := "關閉"
+	if s.motion != nil {
+		motionInfo = fmt.Sprintf("%d 個 worker", s.motion.workers)
+	}
+	log.Printf("影片服務啟動 %s，時區 %s，掃描間隔 %v，片段轉封裝上限 %d，變動偵測 %s", addr, tzName(), rescan, segMax, motionInfo)
 	log.Fatal(http.ListenAndServe(addr, s.routes()))
 }
 
@@ -95,6 +105,11 @@ func (s *server) routes() http.Handler {
 	api("GET /api/export", s.export)
 	api("POST /api/rescan", s.rescan)
 	api("GET /api/smb/status", s.smbStatus)
+	api("GET /api/cameras/{id}/motion/{date}", s.motionDay)
+	api("GET /api/cameras/{id}/motion-settings", s.motionSettings)
+	api("PUT /api/cameras/{id}/motion-settings", s.motionSettings)
+	api("GET /api/motion/status", s.motionStatus)
+	api("GET /api/thumb/{id}/{file}", s.thumb)
 	return mux
 }
 

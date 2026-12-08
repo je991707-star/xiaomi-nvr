@@ -16,6 +16,8 @@ services:
       RESCAN_INTERVAL: ${RESCAN_INTERVAL:-2m}
       EXPORT_MAX_MINUTES: ${EXPORT_MAX_MINUTES:-180}
       SEG_CONCURRENCY: ${SEG_CONCURRENCY:-4}
+      MOTION_ENABLED: ${MOTION_ENABLED:-true}
+      MOTION_WORKERS: ${MOTION_WORKERS:-2}
     volumes:
       - ${RECORDINGS_HOST_DIR:?請在 .env 設定 RECORDINGS_HOST_DIR（主機上的錄影資料夾）}:/storage
       - ./data:/data

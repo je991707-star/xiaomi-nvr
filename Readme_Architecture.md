@@ -109,8 +109,8 @@
 
 ## 影片服務（`app/`）
 
-固定路徑：錄影根目錄 `/recordings/xiaomi_camera_videos`、快取 `/data/index.json`、匯出暫存 `/data/tmp`（啟動時清空）。
-讀取的環境變數：`TOKEN`、`CAMERA_NAMES`、`RESCAN_INTERVAL`（最少 10s）、`EXPORT_MAX_MINUTES`、`SEG_CONCURRENCY`（預設 4）、`SMB_ENABLED`、`SMB_SHARE`、`LISTEN`（預設 `:8080`）。時區用 `TZ`。
+固定路徑：錄影根目錄 `/recordings/xiaomi_camera_videos`、快取 `/data/index.json`、匯出暫存 `/data/tmp`（啟動時清空）、變動偵測 `/data/motion`。
+讀取的環境變數：`TOKEN`、`CAMERA_NAMES`、`RESCAN_INTERVAL`（最少 10s）、`EXPORT_MAX_MINUTES`、`SEG_CONCURRENCY`（預設 4）、`MOTION_ENABLED`（預設 true）、`MOTION_WORKERS`（預設 2）、`SMB_ENABLED`、`SMB_SHARE`、`LISTEN`（預設 `:8080`）。時區用 `TZ`。
 
 ### `index.go`：索引
 
@@ -143,6 +143,20 @@
   - `runExport` 是可替換的函式欄位（正式是 `ffmpegExport`），單元測試用假的匯出驗證暫存、429、Range、過期。
   - 下載檔名：`Content-Disposition` 同時給 `filename="<攝影機ID>_<時間>.mp4"`（ASCII）和 `filename*=UTF-8''<編碼後的顯示名稱>_<時間>.mp4`（RFC 5987，`CAMERA_NAMES` 的中文名稱）。檔名裡的 `/\:*?"<>|` 和控制字元換成 `_`。
 
+### `motion.go`：畫面變動偵測
+
+- 分析只看關鍵幀（約每 3 秒一張）：`nice -n 19 ffmpeg -skip_frame nokey -i 檔 -fps_mode passthrough -vf scale=160:90,format=gray,showinfo -f rawvideo -`。`-fps_mode passthrough` 不能省，不然 ffmpeg 會補重複幀變成每段上千張。每張的時間從 stderr 的 showinfo `pts_time` 取。
+- 畫面切成 16×9 格（每格 10×10 像素），和前一張關鍵幀比，像素差超過 18 算變了；每格變了的比例 ≥3% 才存，存成 `(格子編號, 百分比)` 的位元組對。每段的第一張不和上一段比（shortcut，攝影機每段之間本來就有空檔）。
+- 判斷在讀取時才做，所以改設定不用重新分析：靈敏度 1～10 對應每格的門檻 `cellThreshold`（40%～3%，預設 5＝12%），忽略的格子不算；沒被忽略的格子有超過 70% 同時變了視為光線整體變化（開關燈、紅外線切換），那張不算。有變動的關鍵幀相隔 ≤10 秒合併成同一個事件，前後各延伸 3 秒。`peak` 是變了最多格的那一張（縮圖用），`cells` 是那張的格數。
+- 設定每台一份：`{sensitivity, mask}`，`mask` 是 144 個 `0/1`（`1`＝忽略），預設忽略左上角 4 格（攝影機壓的時間戳）。存在 `/data/motion/settings.json`。
+- 分析結果：`/data/motion/<攝影機ID>/<YYYY-MM-DD>.json.gz`，一天一個，內容是 `[{s: 片段開始, k: [{t: 秒, c: 格子}]}]`。寫檔都是先寫暫存檔再 rename。啟動時全部讀進記憶體（約 2.8 萬段幾 MB）。分析失敗的段也記成空結果，不會一直重試。
+- `Run`：每 30 秒找索引裡還沒分析的段，最新的排前面（新錄影先有結果，舊錄影慢慢補），`MOTION_WORKERS` 個 worker 並行；補分析時每分鐘存一次檔、印一次進度，跑完再存一次。`analyze` 是可替換的函式欄位（正式是 `ffmpegMotion`），單元測試用假的結果。
+- 實測：真實錄影每段 CPU 約 0.43 秒；4 個 worker 每分鐘約 350 段。P620 NVDEC 反而比較慢（每次開解碼器的時間比解 20 張關鍵幀還久），所以只用 CPU。
+- `GET /api/cameras/{id}/motion/{date}`：`{enabled, events:[{start, end, peak, cells}], analyzed, total}`，`analyzed`／`total` 是當天已分析／全部的段數，網頁用來顯示「分析中」。`MOTION_ENABLED=false` 時回 `enabled: false`。
+- `GET`／`PUT /api/cameras/{id}/motion-settings`：`{sensitivity, mask, cols: 16, rows: 9}`；`PUT` 檢查靈敏度 1～10、`mask` 剛好 144 個 `0/1`，不對回 400。
+- `GET /api/motion/status`：`{enabled, analyzed, queued, workers}`。
+- `GET /api/thumb/{id}/{unix}.jpg?w=`：那個時間的畫面（寬 64～1280，預設 320）。用索引找到片段，`ffmpeg -ss <段內秒數> -frames:v 1 -vf scale=W:-2 -q:v 5 -f mjpeg`，和 `/seg` 共用 `segSem`，`Cache-Control: private, max-age=86400`。
+
 ### `main.go`：路由與驗證
 
 - `GET /api/health`：`{ok, segments, lastScan, auth, exportMaxMinutes, tz}`，網頁用 `auth` 判斷要不要登入、用 `exportMaxMinutes` 先檢查匯出長度、用 `tz` 顯示時間。`tz` 取 `time.Local` 的名稱（`TZ=Asia/Taipei` 時就是 `Asia/Taipei`），沒有名稱時用環境變數 `TZ`，再沒有就是 `UTC`。
@@ -161,12 +175,12 @@
 | `index.html`、`app.js` | 回放頁（首頁） |
 | `status.html`、`status.js` | 狀態頁 |
 | `common.js` | 兩頁共用：登入框（由 JS 插入 `<dialog>`）、`api()`、`health()`、時間函式（NAS 時區）、`appendOnly()`、顯示用的 `esc()`／`ago()`／`size()` 與 `STALE`（30 分鐘） |
-| `style.css` | 兩頁共用的樣式，外觀比照錄影／剪輯軟體：中性石墨色（不偏藍）、面板之間用 1px 細線分隔而不是浮起來的卡片、3px 小圓角、13px 緊湊字級。顏色都是 `:root` 的 CSS 變數，只用在有意義的地方：綠＝有錄影、紅＝播放位置與錯誤、橘＝警告、藍＝匯出範圍。共用元件有頂列（名稱＋回放／狀態分頁，選中的分頁底線）、`.seg` 分段按鈕、`.ghost` 透明按鈕；回放頁用 `body.replay`，狀態頁用 `body.status`；寬度 860px 以下側欄移到播放器下方 |
+| `style.css` | 兩頁共用的樣式，外觀比照錄影／剪輯軟體：中性石墨色（不偏藍）、面板之間用 1px 細線分隔而不是浮起來的卡片、3px 小圓角、13px 緊湊字級。顏色都是 `:root` 的 CSS 變數，只用在有意義的地方：綠＝有錄影、紅＝播放位置與錯誤、橘＝警告與畫面變動（`--motion`）、藍＝匯出範圍。共用元件有頂列（名稱＋回放／狀態分頁，選中的分頁底線）、`.seg` 分段按鈕、`.ghost` 透明按鈕；回放頁用 `body.replay`，狀態頁用 `body.status`；寬度 860px 以下側欄移到播放器下方 |
 | `manifest.json`、`icon-180/192/512.png` | PWA |
 
 #### 回放頁
 
-- 版面：左側欄（攝影機清單、月曆、匯出）＋右側（播放器、控制列、時間軸），彼此貼齊、用細線分隔。快捷鍵寫在各按鈕的 title 裡。圖示是 `index.html` 裡的 inline SVG `<symbol>`，用 `<use href>` 引用，播放／靜音切換時換 `href`。
+- 版面：左側欄（攝影機清單、月曆、變動、匯出）＋右側（播放器、控制列、時間軸），彼此貼齊、用細線分隔。快捷鍵寫在各按鈕的 title 裡。圖示是 `index.html` 裡的 inline SVG `<symbol>`，用 `<use href>` 引用，播放／靜音切換時換 `href`。
 - 攝影機清單：`/api/cameras` 每 60 秒更新；每台一行，左邊名稱、右邊「幾分鐘前」最後寫入，超過 30 分鐘變橘色（title 有完整時間）。點了就切換攝影機。播放器左上角的 OSD 仿攝影機自己壓的時間戳（黑底白字等寬字），顯示攝影機名稱與目前播放的時間。
 - 月曆：顯示目前日期所在的月份，有錄影的日期是亮字、可以點，沒錄影的變暗停用；今天底下有一條線，選中的日期是白底。上／下個月按鈕只在那個方向還有錄影時可按。下方「前一天／後一天」跳到前後一個有錄影的日期。
 - 「最新」按鈕：跳到最後一個有錄影的日期，最後一段結尾前 60 秒。
@@ -180,14 +194,16 @@
 - 快轉佇列：`seekPos` 只記下最新目標，`runSeek` 一次只設一個 `currentTime`，等 `seeked` 後才處理下一個；中間的目標都會被丟掉。等待期間時間軸與時鐘先顯示目標（`targetPos`）。±10 秒／±1 分鐘用播放位置計算，空檔不算時間，連按會累加在目標上。
 - 時間軸（Canvas）分兩層：上方細條是整天（NAS 時區 00:00～24:00）的概覽，畫出有錄影的時段、目前可見範圍（藍框）與播放位置；在概覽條上點或拖曳直接對應到整天的位置（`ovTime`）。下方是詳細時間軸，當天以外的區域會變暗。滑鼠停在時間軸上會顯示那個位置的時間（概覽條顯示 時:分，詳細時間軸顯示 時:分:秒 並畫一條直線）。詳細時間軸：紅線固定在中間；拖曳時只移動畫面，放開才跳過去；沒移動超過 4px 算點一下，直接跳到點的時間；滾輪或雙指縮放 2 分鐘～24 小時，範圍存在 localStorage。刻度間距都整除 86400，所以會對齊 NAS 時區的午夜（`S.dayStart = dayStart(date)`）。shortcut: 日光節約切換當天之後的刻度會偏一小時，NAS 用沒有日光節約的時區（Asia/Taipei）不受影響。
 - 控制：±10 秒、±1 分鐘、播放／暫停、最新、1x/2x/4x/8x、時間軸範圍、靜音（自動播放規定必須先靜音）、全螢幕（`#player` 用 `requestFullscreen`，iPhone 用 `video.webkitEnterFullscreen`）。
-- 鍵盤：空白鍵、←/→、Shift+←/→、1~4 倍速、F 全螢幕。焦點在輸入框或登入框時不處理；放開空白鍵時取消按鈕的預設動作，避免同時按到有焦點的按鈕。
+- 鍵盤：空白鍵、←/→、Shift+←/→、1~4 倍速、F 全螢幕、`,`／`.` 上一個／下一個變動。焦點在輸入框或登入框時不處理；放開空白鍵時取消按鈕的預設動作，避免同時按到有焦點的按鈕。
+- 變動（側欄「變動」區）：`loadDay` 之後呼叫 `loadMotion()`（一樣檢查 `S.cam`／`S.date` 沒變才套用），列出事件：縮圖（`/api/thumb/…/<peak>.jpg?w=160`，`loading=lazy`）、開始時間、長度；點了 `seekReal(start)`，目前播放所在的事件會亮起。還沒分析完顯示「分析中：已分析 / 全部 段」，過去的日期在分析中時每 60 秒重抓；今天跟著 `refreshToday` 重抓。時間軸用橘色（`--motion`）畫事件：詳細時間軸在綠色錄影條下方、概覽條也有一條。「‹ 變動」「變動 ›」與 `,`／`.` 跳到上一個／下一個事件開頭（往前時跳過目前這個開頭 2 秒內的，避免一直停在同一個），沒有了就短暫顯示提示。
+- 變動設定（`<dialog id=motionDlg>`）：背景是目前播放時間的縮圖，上面疊 16×9 的格子，點或拖曳（pointer capture）切換忽略，第一格決定這次拖曳是設成忽略還是取消；靈敏度滑桿 1～10；「全部偵測」清除所有忽略格。存檔 `PUT` 後重抓當天事件。對話框開著時不處理快捷鍵。
 - 匯出：「設為起點／終點」取目前的真實時間，在時間軸上標成藍色範圍。檢查終點在起點之後、不超過 `exportMaxMinutes` 才啟用下載連結（不能下載的原因或片段長度顯示在按鈕下方）（`/api/export?...&t=`，`download` 屬性留空，檔名用伺服器給的攝影機名稱）。
 - 登入（`common.js`）：`/api/health` 回 `auth: true` 且 localStorage 沒有密碼時，顯示 `<dialog>` 登入框；任何 API 回 401 也會重新顯示，並標示「密碼錯誤」。密碼存在 localStorage 的 `nvr_token`，API 用 Bearer，播放清單與匯出用 `?t=`（伺服器會把 `t` 附到每段網址）。Esc 不能關掉登入框。
 - localStorage：`nvr_token`、`nvr_cam`（上次選的攝影機）、`nvr_span`（時間軸範圍）。
 
 #### 狀態頁
-- 同時讀 `/api/health`、`/api/cameras`、`/api/smb/status`，每 30 秒更新一次（分頁在背景時不更新）。
-- 版面是一份報告：標題直接寫結論——「一切正常」，或列出問題（「攝影機已經 7 天沒有寫入」／「N 台攝影機超過 30 分鐘沒有寫入」、「Samba 沒有在執行」、「還沒有錄影」），有問題時標題變橘色。標題下一排數字（攝影機台數、錄影片段、佔用空間、錄影日期範圍、上次掃描），上方一條細線，不用方框。
+- 同時讀 `/api/health`、`/api/cameras`、`/api/smb/status`、`/api/motion/status`，每 30 秒更新一次（分頁在背景時不更新）。
+- 版面是一份報告：標題直接寫結論——「一切正常」，或列出問題（「攝影機已經 7 天沒有寫入」／「N 台攝影機超過 30 分鐘沒有寫入」、「Samba 沒有在執行」、「還沒有錄影」），有問題時標題變橘色。標題下一排數字（攝影機台數、錄影片段、佔用空間、錄影日期範圍、變動分析還剩幾段／完成／關閉、上次掃描），上方一條細線，不用方框。
 - 攝影機表格：名稱（有取名時附 ID）、最後寫入（幾分鐘前與時間，超過 30 分鐘沒寫入變橘色，攝影機大約每幾分鐘批次上傳一次）、片段數、佔用空間、最早～最新錄影日期。
 - 「重新掃描」按鈕呼叫 `POST /api/rescan`，等掃描完才更新。
 - Samba：分享名稱、smbd／nmbd 是否執行中（`SMB_ENABLED=false` 顯示已停用），下面是 `smbstatus --json` 的 `sessions` 列表（來源 IP、帳號、協定、連線時間）。攝影機只在上傳時連線，所以常常是空的。
@@ -202,7 +218,7 @@
 ## compose.yaml
 
 - 直接取代 Dockge 裡現有的 `xiaomi-samba` 堆疊：服務名稱、`container_name: xiaomi-samba`、`hostname`、dperson 的 `command:` 參數、macvlan、IP、掛載 `/storage` 都和原本 dperson/samba 的堆疊相同，只換映像，另外加 `./data`、bridge 和網頁 port。
-- 所有值都從 `.env` 來，compose 本身不含密碼與環境相關的值：必填的（`RECORDINGS_HOST_DIR`、`SMB_PASS`、`LAN_PARENT`、`LAN_SUBNET`、`LAN_GATEWAY`、`SMB_IP`）用 `${VAR:?中文說明}`，沒設定時 compose 在解析階段就報錯；其他用 `${VAR:-預設}`。`LAN_SUBNET` 同時是 macvlan 網段和 `hosts allow`。
+- 所有值都從 `.env` 來，compose 本身不含密碼與環境相關的值：必填的（`RECORDINGS_HOST_DIR`、`SMB_PASS`、`LAN_PARENT`、`LAN_SUBNET`、`LAN_GATEWAY`、`SMB_IP`）用 `${VAR:?中文說明}`，沒設定時 compose 在解析階段就報錯；其他用 `${VAR:-預設}`（包含 `MOTION_ENABLED`、`MOTION_WORKERS`）。`LAN_SUBNET` 同時是 macvlan 網段和 `hosts allow`。
 - `image: ${IMAGE:-boan991707/xiaomi-nvr:latest}`，Dockge 的「更新」會拉新映像重建。`compose.build.yaml` 疊上去時改成 `build: .`、`image: xiaomi-nvr:local`、`pull_policy: build`。
 - `lan_macvlan`（母網卡 `LAN_PARENT`，IP `SMB_IP`）：SMB 139/445，以及區網看網頁（`http://<SMB_IP>:8080`）。Debian 主機本身的 smbd 佔用了主機的 139/445，所以 SMB 不能走 bridge 發布。
 - `default`（bridge）：只發布 `127.0.0.1:${WEB_PORT}:8080`，給主機上的 `tailscale serve --bg http://127.0.0.1:8090` 代理（同時提供 HTTPS）。
