@@ -5,5 +5,20 @@
       "maxFindings": 5,
       "maxChars": 8000
     }
+  },
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "broken-image",
+        "value": "*",
+        "files": [
+          "app/web/index.html"
+        ],
+        "createdAt": "2026-12-08T16:01:11.994Z",
+        "reason": "Claude: #mdImg in the motion-settings dialog gets its src from app.js (thumbUrl) each time the dialog opens; empty in static HTML by design"
+      }
+    ]
   }
 }
