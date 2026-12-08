@@ -153,7 +153,7 @@ async function loadDay(date, atReal) {
   const d = await api(`/api/cameras/${encodeURIComponent(cam)}/day/${date}`);
   if (S.date !== date || S.cam !== cam) return; // 等待期間已切到別天／別台，這次的結果作廢
   if (S.hls) { S.hls.destroy(); S.hls = null; }
-  S.motion = [];
+  S.motionData = null;
   renderEvents(null);
   if (!d) { S.segs = []; msg(i < 0 ? '這天沒有錄影' : '這天的錄影讀取失敗，請重新整理頁面'); draw(); return; }
   msg('');
@@ -171,17 +171,28 @@ async function loadMotion() {
   const cam = S.cam, date = S.date;
   const m = await api(`/api/cameras/${encodeURIComponent(cam)}/motion/${date}`).catch(() => null);
   if (!m || S.cam !== cam || S.date !== date) return;
-  S.motion = m.events;
+  S.motionData = m;
   renderEvents(m);
   draw();
 }
 const thumbUrl = (t, w) => `/api/thumb/${encodeURIComponent(S.cam)}/${Math.round(t)}.jpg?w=${w}${tq('&')}`;
+// 微小變動：只有一張關鍵幀（前後各延伸 3 秒，共 6 秒）且最多只動到 1～2 格，多半是睡覺的貓翻身或夜視雜訊
+const tiny = e => e.end - e.start <= 6.01 && e.cells <= 2;
+$('hideTiny').checked = localStorage.getItem('nvr_hide_tiny') !== '0';
+$('hideTiny').onchange = () => {
+  localStorage.setItem('nvr_hide_tiny', $('hideTiny').checked ? '1' : '0');
+  if (S.motionData) { renderEvents(S.motionData); draw(); }
+};
 function renderEvents(m) {
-  $('motionCount').textContent = m ? m.events.length : '';
+  const all = m?.events || [];
+  S.motion = $('hideTiny').checked ? all.filter(e => !tiny(e)) : all;
+  const hidden = all.length - S.motion.length;
+  $('motionCount').textContent = m ? S.motion.length : '';
   $('motionInfo').textContent = !m ? '' : !m.enabled ? '變動偵測已關閉（可在 .env 開啟）'
-    : m.analyzed < m.total ? `分析中：${m.analyzed} / ${m.total} 段` : m.events.length ? '' : '這天沒有偵測到變動';
+    : m.analyzed < m.total ? `分析中：${m.analyzed} / ${m.total} 段` : S.motion.length ? (hidden ? `已隱藏 ${hidden} 個微小變動` : '')
+    : hidden ? `只有 ${hidden} 個微小變動（已隱藏）` : '這天沒有偵測到變動';
   let hour = '';
-  $('events').innerHTML = (m?.events || []).map((e, i) => (hms(e.start).slice(0, 2) !== hour ? `<li class="hr">${hour = hms(e.start).slice(0, 2)}:00</li>` : '') + `<li><button data-ev="${i}">
+  $('events').innerHTML = S.motion.map((e, i) => (hms(e.start).slice(0, 2) !== hour ? `<li class="hr">${hour = hms(e.start).slice(0, 2)}:00</li>` : '') + `<li><button data-ev="${i}">
       <img loading="lazy" src="${thumbUrl(e.peak, 160)}" alt="">
       <span><span class="t">${hms(e.start)}</span><br><span class="d">${fmtDur(e.end - e.start)}</span></span>
     </button></li>`).join('');
@@ -318,13 +329,24 @@ function applySegments(segs) {
 video.addEventListener('ended', () => {
   const next = S.days.find(d => d > S.date);
   if (next) loadDay(next, 0); // 0 → 從那天第一段開始
+  else atLatest();
 });
+// 播到最後一段的結尾（今天的清單沒有 ENDLIST，不會觸發 ended，只會停在 waiting）：提示而不是默默停住
+const LATEST = '已播到最新的錄影';
+function atLatest() {
+  const last = S.segs.at(-1);
+  if (last && S.date === S.days.at(-1) && nowReal() >= last.start + last.dur - 2) msg(S.date === today() ? `${LATEST}，新的錄影寫入後會接著播` : LATEST);
+}
+video.addEventListener('waiting', atLatest);
+['playing', 'seeking'].forEach(ev => video.addEventListener(ev, () => { if ($('msg').textContent.startsWith(LATEST)) msg(''); }));
 
 // ---------- 時間軸 ----------
 const STEPS = [10, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800]; // 都整除 86400，刻度對齊午夜
 let drag = null, pinch = null;
 const ptrs = new Map();
 const center = () => drag?.moved ? drag.c : nowReal();
+const fullDay = () => span >= 86400; // 24 時：固定顯示選取那天 00:00～24:00，紅線跟著播放位置移動
+const viewStart = () => fullDay() ? S.dayStart : center() - span / 2;
 
 let hover = null; // 滑鼠位置 {x, y}
 const REM = () => parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
@@ -334,7 +356,7 @@ function draw() {
   if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
-  const c = center(), spp = span / w, t0 = c - span / 2, t1 = t0 + span;
+  const c = center(), spp = span / w, t0 = viewStart(), t1 = t0 + span;
   const x = t => (t - t0) / spp;
   const PH = 1.5 * R, TY = 1.75 * R, TH = 4.5 * R; // 上方時間標籤、時間軌（約 72px）；下方刻度文字，畫布共 7.5rem
   const mono = '"SF Mono", ui-monospace, Consolas, monospace';
@@ -344,7 +366,7 @@ function draw() {
   ctx.beginPath(); ctx.roundRect(0, TY, w, TH, 0.5 * R); ctx.fill();
   ctx.save();
   ctx.beginPath(); ctx.roundRect(0, TY, w, TH, 0.5 * R); ctx.clip();
-  ctx.fillStyle = '#2b2b30';
+  ctx.fillStyle = '#4d4d55'; // 有錄影：和底色 #1a1a1d 對比約 2:1，空檔一眼分得出來
   const gap = Math.max(3, 4 * spp);
   for (let i = Math.max(0, lastIndex('start', t0)); i < S.segs.length && S.segs[i].start < t1;) {
     const a = S.segs[i].start;
@@ -367,9 +389,6 @@ function draw() {
     const a = x(S.inT), b = x(S.outT ?? S.inT);
     ctx.fillStyle = 'rgba(91,141,239,.30)';
     ctx.fillRect(a, TY, Math.max(2, b - a), TH);
-    ctx.fillStyle = '#5b8def';
-    ctx.fillRect(a - 1, TY, 2, TH);
-    if (S.outT !== null) ctx.fillRect(b - 1, TY, 2, TH);
   }
   if (hover && !drag) { ctx.fillStyle = 'rgba(255,255,255,.5)'; ctx.fillRect(Math.round(hover.x), TY, 1, TH); }
   ctx.restore();
@@ -394,12 +413,24 @@ function draw() {
     ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillText(label, lx + tw / 2, PH / 2 + 1);
   };
-  const mx = Math.round(w / 2);
+  const mx = Math.round(x(c));
   if (hover && !drag && Math.abs(hover.x - mx) > 4.5 * R) pill(hover.x, hms(timeAtX(hover.x)), 'rgba(48,48,54,.95)');
   if (S.segs.length) {
     ctx.fillStyle = '#e0322f';
     ctx.fillRect(mx - 1, PH, 2, TY + TH - PH);
     pill(mx, hms(c), '#e0322f');
+  }
+  // 匯出起點／終點畫成朝內的藍色括號，畫在紅線之後，設在播放位置時也看得到
+  if (S.inT !== null) {
+    const bracket = (px, dir) => {
+      const arm = 0.625 * R;
+      ctx.fillStyle = '#5b8def';
+      ctx.fillRect(px - 1.5, TY, 3, TH);
+      ctx.fillRect(dir > 0 ? px - 1.5 : px - arm, TY, arm + 1.5, 3);
+      ctx.fillRect(dir > 0 ? px - 1.5 : px - arm, TY + TH - 3, arm + 1.5, 3);
+    };
+    bracket(x(S.inT), 1);
+    if (S.outT !== null) bracket(x(S.outT), -1);
   }
 }
 
@@ -413,7 +444,7 @@ const markSpan = () => document.querySelectorAll('[data-span]').forEach(b => b.c
 document.querySelectorAll('[data-span]').forEach(b => { b.onclick = () => setSpan(Number(b.dataset.span)); });
 markSpan();
 const dist = () => { const [a, b] = [...ptrs.values()]; return Math.abs(a - b); };
-const timeAtX = px => center() - span / 2 + px * span / cv.clientWidth;
+const timeAtX = px => viewStart() + px * span / cv.clientWidth;
 const dataRange = () => [S.segs[0]?.start ?? 0, (S.segs.at(-1)?.start ?? 0) + (S.segs.at(-1)?.dur ?? 0)];
 
 cv.addEventListener('pointerdown', e => {
@@ -431,7 +462,7 @@ cv.addEventListener('pointermove', e => {
   if (Math.abs(dx) > 4) drag.moved = true;
   if (drag.moved) {
     const [lo, hi] = dataRange();
-    drag.c = clamp(drag.c0 - dx * span / cv.clientWidth, lo, hi);
+    drag.c = clamp(drag.c0 + (fullDay() ? 1 : -1) * dx * span / cv.clientWidth, lo, hi); // 24 時是拖紅線，其他是拖時間軸
     draw();
   }
 });
