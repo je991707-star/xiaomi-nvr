@@ -10,7 +10,7 @@ html { font-size: clamp(15px, 0.9vw, 18px); }
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); }
-body { font: 13px/1.5 system-ui, "Segoe UI", "Microsoft JhengHei", "Noto Sans TC", sans-serif; display: flex; flex-direction: column; padding-bottom: env(safe-area-inset-bottom); }
+body { font: 13px/1.5 "Segoe UI", "Noto Sans TC", "Microsoft JhengHei UI", "Microsoft JhengHei", "PingFang TC", system-ui, sans-serif; display: flex; flex-direction: column; padding-bottom: env(safe-area-inset-bottom); }
 svg { width: 16px; height: 16px; flex: none; }
 .num, #clock, .cal button, .mark span { font-variant-numeric: tabular-nums; }
 .dim { color: var(--muted); }
@@ -51,13 +51,14 @@ body.replay { font-size: .875rem; background: var(--page); overflow: hidden; }
 .replay .spacer { flex: 1; }
 
 .toolbar { display: flex; align-items: center; gap: .5rem; height: 4rem; padding: 0 2rem; flex: none; }
-.tool { position: relative; height: 2.5rem; min-width: 2.5rem; padding: 0 .625rem; gap: .5rem; border: 0; border-radius: .5rem; background: transparent; color: var(--hi); text-decoration: none; }
+.tool { position: relative; display: inline-flex; align-items: center; justify-content: center; height: 2.5rem; min-width: 2.5rem; padding: 0 .625rem; gap: .5rem; border: 0; border-radius: .5rem; background: transparent; color: var(--hi); text-decoration: none; }
 .tool svg { width: 1.375rem; height: 1.375rem; }
 .tool:hover:not(:disabled) { background: var(--surface2); }
 .tool.date, #exportBtn, #eventsBtn, #statusLink { background: var(--surface); }
+#camBtn { margin-left: -.625rem; } /* 透明按鈕：抵掉內距，讓圖示和時間軸、控制列的左緣對齊 */
 .tool.date { padding: 0 1rem; font-size: .9375rem; font-variant-numeric: tabular-nums; }
 .tool.date svg { width: 1.125rem; height: 1.125rem; }
-.badge { position: absolute; top: -.375rem; right: -.375rem; min-width: 1.125rem; height: 1.125rem; padding: 0 .25rem; border-radius: .5625rem; background: var(--accent); color: #17171a; font-size: .75rem; font-weight: 700; line-height: 1.125rem; text-align: center; font-variant-numeric: tabular-nums; }
+.badge { position: absolute; top: -.3125rem; right: -.3125rem; min-width: 1rem; height: 1rem; padding: 0 .1875rem; border-radius: .5rem; background: var(--accent); color: #17171a; font-size: .625rem; font-weight: 700; line-height: 1rem; text-align: center; font-variant-numeric: tabular-nums; }
 .badge:empty { display: none; }
 .dot { position: absolute; top: -.125rem; right: -.125rem; width: .5rem; height: .5rem; border-radius: 50%; background: var(--good); box-shadow: 0 0 0 2px var(--page); }
 .dot.warn { background: #e8c547; } /* 黃色：和橘色的變動徽章分開 */
@@ -119,7 +120,8 @@ body:has(#camPop:popover-open) #camBtn, body:has(#datePop:popover-open) #dateBtn
 .skip { position: relative; width: 3rem; height: 3rem; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--hi); }
 .skip:hover:not(:disabled) { background: var(--surface); }
 .skip svg { width: 1.75rem; height: 1.75rem; }
-.skip span { position: absolute; inset: 0; display: grid; place-items: center; font-size: .75rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+/* 秒數畫在圖示的 SVG 裡（viewBox 24），跟著圖示一起縮放，永遠在圈內 */
+.skip text { font: 700 6px "Segoe UI", system-ui, sans-serif; fill: currentColor; text-anchor: middle; dominant-baseline: central; }
 .play { width: 3.75rem; height: 3.75rem; padding: 0; border: 0; border-radius: .625rem; background: var(--accent); color: #fff; }
 .play:hover:not(:disabled) { background: var(--accent-hi); color: #fff; }
 .play svg { width: 1.625rem; height: 1.625rem; }

@@ -116,7 +116,7 @@ function renderCal() {
   $('calTitle').textContent = `${y} 年 ${m} 月`;
   if (S.date) { // 工具列的日期：12/8（二）
     const [, dm, dd] = S.date.split('-').map(Number), wd = '日一二三四五六'[new Date(Date.UTC(+S.date.slice(0, 4), dm - 1, dd)).getUTCDay()];
-    $('dateLabel').textContent = `${dm}/${dd}（${wd}）`;
+    $('dateLabel').textContent = `${dm}/${dd} (${wd})`; // 全形括號自帶半格空白，用半形
   }
   const prefix = S.calMonth;
   $('calPrev').disabled = !S.days.length || S.days[0].slice(0, 7) >= prefix;
@@ -187,7 +187,8 @@ function renderEvents(m) {
   const all = m?.events || [];
   S.motion = $('hideTiny').checked ? all.filter(e => !tiny(e)) : all;
   const hidden = all.length - S.motion.length;
-  $('motionCount').textContent = m ? S.motion.length : '';
+  $('motionCount').textContent = !m ? '' : S.motion.length > 99 ? '99+' : S.motion.length;
+  $('eventsBtn').title = $('eventsBtn').ariaLabel = m ? `變動事件（${S.motion.length} 個）` : '變動事件';
   $('motionInfo').textContent = !m ? '' : !m.enabled ? '變動偵測已關閉（可在 .env 開啟）'
     : m.analyzed < m.total ? `分析中：${m.analyzed} / ${m.total} 段` : S.motion.length ? (hidden ? `已隱藏 ${hidden} 個微小變動` : '')
     : hidden ? `只有 ${hidden} 個微小變動（已隱藏）` : '這天沒有偵測到變動';
@@ -366,7 +367,7 @@ function draw() {
   ctx.beginPath(); ctx.roundRect(0, TY, w, TH, 0.5 * R); ctx.fill();
   ctx.save();
   ctx.beginPath(); ctx.roundRect(0, TY, w, TH, 0.5 * R); ctx.clip();
-  ctx.fillStyle = '#4d4d55'; // 有錄影：和底色 #1a1a1d 對比約 2:1，空檔一眼分得出來
+  ctx.fillStyle = '#686872'; // 有錄影：和底色 #1a1a1d 對比約 3:1，空檔一眼分得出來
   const gap = Math.max(3, 4 * spp);
   for (let i = Math.max(0, lastIndex('start', t0)); i < S.segs.length && S.segs[i].start < t1;) {
     const a = S.segs[i].start;

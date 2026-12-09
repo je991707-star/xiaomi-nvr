@@ -8,3 +8,4 @@ CLAUDE.md
 # 本機工具安裝產物（Impeccable 技能、hooks 設定）
 .claude/
 .impeccable/config.local.json
+.impeccable/shots/
