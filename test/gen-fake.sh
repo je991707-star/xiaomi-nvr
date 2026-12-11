@@ -3,11 +3,12 @@
 # A-law 8kHz 音軌 62.28s（比影片長，和真機一樣）。每個檔色相不同，畫面每格都不一樣，方便比對快轉落點。
 # 用法（在 test/ 底下）：
 #   docker run --rm -v "$PWD/work/recordings:/recordings" -v "$PWD/gen-fake.sh:/gen.sh:ro" --entrypoint sh <映像> /gen.sh
+# 另做一組資料：-e CAM=/recordings/xiaomi_camera_videos/<id> -e TS="<unix 秒> ..."（例如跨日測試）
 set -eu
-CAM=/recordings/xiaomi_camera_videos/788b2a0c1234
+CAM=${CAM:-/recordings/xiaomi_camera_videos/788b2a0c1234}
 i=0
 # 2026-11-30 23:58、23:59（跨午夜），2026-12-01 14:00~14:02，空 8 分鐘，14:10~14:12；秒數故意有 1 秒誤差
-for ts in 1796054280 1796054340 1796104800 1796104860 1796104921 1796105400 1796105460 1796105521; do
+for ts in ${TS:-1796054280 1796054340 1796104800 1796104860 1796104921 1796105400 1796105460 1796105521}; do
   dir=$CAM/$(TZ=Asia/Taipei date -d "@$ts" +%Y%m%d%H)
   name=$(TZ=Asia/Taipei date -d "@$ts" +%MM%SS)_$ts.mp4
   mkdir -p "$dir"

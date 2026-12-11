@@ -4,6 +4,8 @@ const video = $('video'), cv = $('timeline'), ctx = cv.getContext('2d');
 const S = {
   cam: '', cams: [], days: [], date: '', segs: [], dayStart: 0, calMonth: '', motion: [],
   hls: null, exportMax: 180, inT: null, outT: null,
+  near: {}, // 前一個／下一個有錄影的日子的 {date, segs, motion}，只給時間軸畫圖與跨日跳轉用，不載入播放清單
+  loading: false, // 換日中（播放清單還沒換好），先不接受跳轉
   targetPos: null, // 快轉中（還沒 seeked）的目標，畫面先顯示它
 };
 let span = clamp(Number(localStorage.getItem('nvr_span')) || 3600, 120, 86400); // 時間軸可見範圍（秒）
@@ -12,9 +14,9 @@ function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
 function msg(text) { $('msg').hidden = !text; $('msg').textContent = text || ''; }
 
 // ---------- real ↔ pos ----------
-function lastIndex(key, v) { // 最後一個 segs[i][key] <= v 的 i，沒有則 -1
-  let lo = 0, hi = S.segs.length - 1, ans = -1;
-  while (lo <= hi) { const m = (lo + hi) >> 1; if (S.segs[m][key] <= v) { ans = m; lo = m + 1; } else hi = m - 1; }
+function lastIndex(key, v, segs = S.segs) { // 最後一個 segs[i][key] <= v 的 i，沒有則 -1
+  let lo = 0, hi = segs.length - 1, ans = -1;
+  while (lo <= hi) { const m = (lo + hi) >> 1; if (segs[m][key] <= v) { ans = m; lo = m + 1; } else hi = m - 1; }
   return ans;
 }
 // 落在空檔時：往後找下一段開頭；back=true 則退到上一段結尾
@@ -26,13 +28,13 @@ function realToPos(r, back = false) {
   if (!back && i + 1 < segs.length) return segs[i + 1].off;
   return s.off + s.dur - 0.5;
 }
-function posToReal(p) {
-  const i = Math.max(0, lastIndex('off', p)), s = S.segs[i];
+function posToReal(p, segs = S.segs) {
+  const i = Math.max(0, lastIndex('off', p, segs)), s = segs[i];
   return s ? s.start + clamp(p - s.off, 0, s.dur) : 0;
 }
 const curPos = () => S.targetPos ?? video.currentTime;
 const nowReal = () => posToReal(curPos());
-const dayLen = () => { const s = S.segs.at(-1); return s ? s.off + s.dur : 0; };
+const dayLen = (segs = S.segs) => { const s = segs.at(-1); return s ? s.off + s.dur : 0; };
 
 // ---------- 快轉佇列：同一時間只送一個 seek，連續操作只執行最新的目標 ----------
 let seekBusy = false, seekNext = null;
@@ -62,7 +64,26 @@ async function runSeek() {
   S.targetPos = null;
   draw();
 }
-const skip = sec => seekPos(curPos() + sec); // 以播放位置計算，空檔不算時間
+// 以播放位置計算，空檔不算時間；超出當天就接到前一個／下一個有錄影的日子，超出的秒數照算
+function skip(sec) {
+  if (S.loading) return;
+  const p = curPos() + sec, len = dayLen();
+  const n = p < 0 ? S.near.prev : p > len - 0.5 ? S.near.next : null;
+  if (!n?.segs.length) return seekPos(p);
+  loadDay(n.date, p < 0 ? posToReal(Math.max(0, dayLen(n.segs) + p), n.segs) : posToReal(p - len, n.segs));
+}
+// 跳到真實時間 r（時間軸放開、點一下）：落在當天以外就換到前一個／下一個有錄影的日子，中間沒錄影的日子跳過。
+// 往後：從 r 開始（r 在那天之前就從 00:00 起，沒錄影則第一段）；往前：到 r（r 在那天之後就到 23:59:59，沒錄影則最後一段結尾）
+function goReal(r) {
+  if (S.loading) return;
+  const end = S.dayStart + 86400;
+  if (r >= S.dayStart && r < end) return seekReal(r);
+  const d = r >= end ? S.days.find(x => x > S.date) : S.days.filter(x => x < S.date).at(-1);
+  if (!d) return r < S.dayStart ? seekReal(S.dayStart) : seekReal(end - 1, true);
+  const ds = dayStart(d);
+  if (r >= end) loadDay(d, Math.max(r, ds));
+  else loadDay(d, Math.min(r, ds + 86399), true);
+}
 
 // ---------- 載入 ----------
 async function init() {
@@ -100,6 +121,11 @@ async function refreshCams() {
 $('camList').onclick = e => { const b = e.target.closest('[data-cam]'); if (b && b.dataset.cam !== S.cam) loadCam(b.dataset.cam); $('camPop').hidePopover(); };
 
 // ---------- 側欄：月曆（有錄影的日期才能點） ----------
+// 12/8 (二)：工具列與時間軸的日期（全形括號自帶半格空白，用半形）
+function dateText(date) {
+  const [y, m, d] = date.split('-').map(Number);
+  return `${m}/${d} (${'日一二三四五六'[new Date(Date.UTC(y, m - 1, d)).getUTCDay()]})`;
+}
 function renderCal() {
   if (!S.calMonth) return;
   const [y, m] = S.calMonth.split('-').map(Number);
@@ -114,10 +140,7 @@ function renderCal() {
   }
   $('cal').innerHTML = cells.join('');
   $('calTitle').textContent = `${y} 年 ${m} 月`;
-  if (S.date) { // 工具列的日期：12/8（二）
-    const [, dm, dd] = S.date.split('-').map(Number), wd = '日一二三四五六'[new Date(Date.UTC(+S.date.slice(0, 4), dm - 1, dd)).getUTCDay()];
-    $('dateLabel').textContent = `${dm}/${dd} (${wd})`; // 全形括號自帶半格空白，用半形
-  }
+  if (S.date) $('dateLabel').textContent = dateText(S.date);
   const prefix = S.calMonth;
   $('calPrev').disabled = !S.days.length || S.days[0].slice(0, 7) >= prefix;
   $('calNext').disabled = !S.days.length || S.days.at(-1).slice(0, 7) <= prefix;
@@ -141,10 +164,13 @@ async function loadCam(cam) {
   await loadDay(S.days.includes(S.date) ? S.date : S.days.at(-1));
 }
 
-async function loadDay(date, atReal) {
+async function loadDay(date, atReal, back = false) {
   if (!date) return;
   const cam = S.cam;
   S.date = date;
+  S.loading = true;
+  S.near = {};
+  seekNext = null;
   S.calMonth = date.slice(0, 7);
   renderCal();
   const i = S.days.indexOf(date);
@@ -155,6 +181,7 @@ async function loadDay(date, atReal) {
   if (S.hls) { S.hls.destroy(); S.hls = null; }
   S.motionData = null;
   renderEvents(null);
+  S.loading = false;
   if (!d) { S.segs = []; msg(i < 0 ? '這天沒有錄影' : '這天的錄影讀取失敗，請重新整理頁面'); draw(); return; }
   msg('');
   S.segs = d.segments;
@@ -162,8 +189,24 @@ async function loadDay(date, atReal) {
   const last = S.segs.at(-1);
   // 今天或最後一個有錄影的日期：從最新的錄影開始（結尾前 60 秒）；其他日期從第一段開始
   const r = atReal ?? (date === today() || date === S.days.at(-1) ? last.start + last.dur - 60 : S.segs[0].start);
-  startPlayer(realToPos(r));
+  startPlayer(realToPos(r, back));
+  updateExport(); // 起點／終點不在這天時要顯示日期
   loadMotion();
+  loadNear();
+}
+// 預先抓前一個／下一個有錄影的日子的片段與變動事件（只給時間軸用）
+async function loadNear() {
+  const cam = S.cam, date = S.date;
+  const get = async d => {
+    if (!d) return null;
+    const base = `/api/cameras/${encodeURIComponent(cam)}`;
+    const [day, m] = await Promise.all([api(`${base}/day/${d}`).catch(() => null), api(`${base}/motion/${d}`).catch(() => null)]);
+    return day?.segments.length ? { date: d, segs: day.segments, motion: m?.events || [] } : null;
+  };
+  const [prev, next] = await Promise.all([get(S.days.filter(d => d < date).at(-1)), get(S.days.find(d => d > date))]);
+  if (S.cam !== cam || S.date !== date) return;
+  S.near = { prev, next };
+  draw();
 }
 
 // ---------- 變動事件 ----------
@@ -183,9 +226,10 @@ $('hideTiny').onchange = () => {
   localStorage.setItem('nvr_hide_tiny', $('hideTiny').checked ? '1' : '0');
   if (S.motionData) { renderEvents(S.motionData); draw(); }
 };
+const shown = list => $('hideTiny').checked ? list.filter(e => !tiny(e)) : list;
 function renderEvents(m) {
   const all = m?.events || [];
-  S.motion = $('hideTiny').checked ? all.filter(e => !tiny(e)) : all;
+  S.motion = shown(all);
   const hidden = all.length - S.motion.length;
   $('motionCount').textContent = !m ? '' : S.motion.length > 99 ? '99+' : S.motion.length;
   $('eventsBtn').title = $('eventsBtn').ariaLabel = m ? `變動事件（${S.motion.length} 個）` : '變動事件';
@@ -221,8 +265,11 @@ function markEvent() {
 function jumpMotion(dir) {
   const r = nowReal();
   const e = dir > 0 ? S.motion.find(e => e.start > r + 1) : S.motion.findLast(e => e.start < r - 2);
-  if (e) seekReal(e.start);
-  else { msg(dir > 0 ? '後面沒有變動了' : '前面沒有變動了'); setTimeout(() => msg(''), 1500); }
+  if (e) return seekReal(e.start);
+  // 當天沒有了：往前一個／下一個有錄影的日子找
+  const n = dir > 0 ? S.near.next : S.near.prev, list = n ? shown(n.motion) : [], f = dir > 0 ? list[0] : list.at(-1);
+  if (f && !S.loading) return loadDay(n.date, f.start);
+  msg(dir > 0 ? '後面沒有變動了' : '前面沒有變動了'); setTimeout(() => msg(''), 1500);
 }
 
 // 設定：靈敏度與忽略格（16x9），畫面用目前播放的時間
@@ -362,25 +409,25 @@ function draw() {
   const PH = 1.5 * R, TY = 1.75 * R, TH = 4.5 * R; // 上方時間標籤、時間軌（約 72px）；下方刻度文字，畫布共 7.5rem
   const mono = '"SF Mono", ui-monospace, Consolas, monospace';
 
-  // 時間軌：底、當天以外變暗、有錄影的時段（相鄰的片段合成一塊）
+  // 時間軌：底、有錄影的時段（相鄰的片段合成一塊）。前一個／下一個有錄影的日子也畫，時間軸跨日連續
+  const days = [S.near.prev, { segs: S.segs, motion: S.motion }, S.near.next].filter(Boolean);
   ctx.fillStyle = '#1a1a1d';
   ctx.beginPath(); ctx.roundRect(0, TY, w, TH, 0.5 * R); ctx.fill();
   ctx.save();
   ctx.beginPath(); ctx.roundRect(0, TY, w, TH, 0.5 * R); ctx.clip();
   ctx.fillStyle = '#686872'; // 有錄影：和底色 #1a1a1d 對比約 3:1，空檔一眼分得出來
   const gap = Math.max(3, 4 * spp);
-  for (let i = Math.max(0, lastIndex('start', t0)); i < S.segs.length && S.segs[i].start < t1;) {
-    const a = S.segs[i].start;
-    let b = a + S.segs[i].dur;
-    while (++i < S.segs.length && S.segs[i].start - b <= gap) b = Math.max(b, S.segs[i].start + S.segs[i].dur);
-    ctx.beginPath(); ctx.roundRect(x(a), TY, Math.max(2, (b - a) / spp), TH, Math.min(0.375 * R, (b - a) / spp / 2)); ctx.fill();
+  for (const { segs } of days) {
+    for (let i = Math.max(0, lastIndex('start', t0, segs)); i < segs.length && segs[i].start < t1;) {
+      const a = segs[i].start;
+      let b = a + segs[i].dur;
+      while (++i < segs.length && segs[i].start - b <= gap) b = Math.max(b, segs[i].start + segs[i].dur);
+      ctx.beginPath(); ctx.roundRect(x(a), TY, Math.max(2, (b - a) / spp), TH, Math.min(0.375 * R, (b - a) / spp / 2)); ctx.fill();
+    }
   }
-  ctx.fillStyle = 'rgba(0,0,0,.5)';
-  if (t0 < S.dayStart) ctx.fillRect(0, TY, x(S.dayStart), TH);
-  if (t1 > S.dayStart + 86400) ctx.fillRect(x(S.dayStart + 86400), TY, w, TH);
 
-  ctx.fillStyle = '#e2701f'; // 變動事件：寬度＝持續時間
-  for (const e of S.motion) {
+  ctx.fillStyle = '#e2701f'; // 變動事件：寬度＝持續時間（當天的 S.motion 已依開關篩選，其他天在這裡篩）
+  for (const d of days) for (const e of d.motion === S.motion ? d.motion : shown(d.motion)) {
     if (e.end < t0 || e.start > t1) continue;
     const ew = Math.max(3, (e.end - e.start) / spp);
     ctx.beginPath(); ctx.roundRect(x(e.start), TY, ew, TH, Math.min(0.25 * R, ew / 2)); ctx.fill();
@@ -403,6 +450,23 @@ function draw() {
     const label = step < 60 ? hms(t) : hms(t).slice(0, 5), tw = ctx.measureText(label).width;
     ctx.textAlign = 'left';
     ctx.fillText(label, clamp(x(t) - tw / 2, 2, w - tw - 2), TY + TH + 1.125 * R);
+  }
+
+  // 午夜：細的分隔線貫穿時間軌，線的右上方標那天的日期；左上角固定顯示可見範圍起點的日期，
+  // 被下一條午夜線的日期擠到時往左推出去（像黏住的標題）
+  ctx.font = `${0.8125 * R}px "Segoe UI", "Noto Sans TC", "Microsoft JhengHei UI", "Microsoft JhengHei", sans-serif`;
+  ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  const pad = 0.375 * R, firstMid = S.dayStart + Math.floor((t0 - S.dayStart) / 86400 + 1) * 86400; // t0 之後的第一個午夜（NAS 用沒有日光節約的時區）
+  for (let m = firstMid; m < t1; m += 86400) {
+    ctx.fillStyle = 'rgba(255,255,255,.35)';
+    ctx.fillRect(Math.round(x(m)), 0.25 * R, 1, TY + TH - 0.25 * R);
+    ctx.fillStyle = '#8b8b93';
+    ctx.fillText(dateText(ymd(m)), x(m) + pad, PH / 2);
+  }
+  if (S.segs.length) {
+    const label = dateText(ymd(t0)), tw = ctx.measureText(label).width;
+    ctx.fillStyle = '#8b8b93';
+    ctx.fillText(label, firstMid < t1 ? Math.min(0, x(firstMid) - tw - 2 * pad) : 0, PH / 2);
   }
 
   // 中央播放位置：紅線＋上方紅色時間標籤；滑鼠所在的時間用深色標籤
@@ -446,7 +510,11 @@ document.querySelectorAll('[data-span]').forEach(b => { b.onclick = () => setSpa
 markSpan();
 const dist = () => { const [a, b] = [...ptrs.values()]; return Math.abs(a - b); };
 const timeAtX = px => viewStart() + px * span / cv.clientWidth;
-const dataRange = () => [S.segs[0]?.start ?? 0, (S.segs.at(-1)?.start ?? 0) + (S.segs.at(-1)?.dur ?? 0)];
+// 拖曳範圍：前一個有錄影的日子的開頭～下一個有錄影的日子的結尾（24 時只在當天裡拖紅線）
+const dataRange = () => {
+  const a = (!fullDay() && S.near.prev?.segs) || S.segs, b = (!fullDay() && S.near.next?.segs) || S.segs;
+  return [a[0]?.start ?? 0, (b.at(-1)?.start ?? 0) + (b.at(-1)?.dur ?? 0)];
+};
 
 cv.addEventListener('pointerdown', e => {
   cv.setPointerCapture(e.pointerId);
@@ -473,8 +541,8 @@ function pointerEnd(e, cancel) {
   const d = drag;
   drag = pinch = null;
   if (!d || cancel || d.pinched || !S.segs.length) { draw(); return; }
-  if (d.moved) seekReal(d.c);              // 拖曳放開 → 跳到紅線位置
-  else seekReal(timeAtX(e.offsetX)); // 點一下 → 跳到該時間
+  if (d.moved) goReal(d.c);              // 拖曳放開 → 跳到紅線位置（超過午夜才換日）
+  else goReal(timeAtX(e.offsetX)); // 點一下 → 跳到該時間
 }
 cv.addEventListener('pointerup', e => pointerEnd(e, false));
 cv.addEventListener('pointercancel', e => pointerEnd(e, true));
@@ -537,7 +605,7 @@ document.addEventListener('keyup', e => { if (e.key === ' ' && e.target.tagName 
 function fmtMark(t) {
   if (t === null) return '--:--:--';
   const day = ymd(t);
-  return (day === S.date ? '' : day.slice(5).replace('-', '/') + ' ') + hms(t);
+  return (day === S.date ? '' : day.slice(5).split('-').map(Number).join('/') + ' ') + hms(t); // 12/1 23:59:30，不補零
 }
 function updateExport() {
   $('inTime').textContent = fmtMark(S.inT);
